@@ -95,12 +95,16 @@ npm run build
 
    Supabase CLI-ით იგივეა: `npx supabase link --project-ref <ref>` და `npx supabase db push`.
 
+   თუ ბაზას გარე კლიენტით უკავშირდები: პირდაპირი მისამართი `db.<ref>.supabase.co` მხოლოდ IPv6-ით მუშაობს. IPv4 ქსელიდან გამოიყენე session pooler (`aws-0-<region>.pooler.supabase.com:5432`, მომხმარებელი `postgres.<ref>`).
+
 ყველა ცხრილზე ჩართულია RLS პოლიტიკების გარეშე, ხოლო `anon` და `authenticated` როლებს არც ცხრილებზე აქვთ უფლება და არც ფუნქციებზე. ბაზას მხოლოდ სერვერი კითხულობს secret გასაღებით.
 
 ### 2. Supabase Auth: ერთი მფლობელი
 
 1. **Authentication → Sign In / Providers:** გამორთე „Allow new users to sign up". Email პროვაიდერი დატოვე ჩართული.
-2. **Authentication → Users → Add user → Create new user:** შეიყვანე შენი ელფოსტა და ძლიერი პაროლი, მონიშნე „Auto Confirm User".
+
+   **გამონაკლისი:** თუ Supabase პროექტი სხვა აპებთან არის გაზიარებული (როგორც ამ ინსტალაციაში), რეგისტრაციას ნუ გამორთავ, რადგან ეს პარამეტრი მთელ პროექტზე ვრცელდება და სხვა აპებსაც გაუთიშავს. ბოტი ამ შემთხვევაშიც დაცულია `OWNER_USER_ID`-ის შემოწმებით: სხვა მომხმარებელი ვერც შედის და ვერც ვერაფერს ხედავს.
+2. **Authentication → Users → Add user → Create new user:** შეიყვანე შენი ელფოსტა და ძლიერი პაროლი, მონიშნე „Auto Confirm User". თუ მომხმარებელი უკვე გყავს, ახლის შექმნა საჭირო არ არის.
 3. დააკოპირე ამ მომხმარებლის **User UID**. ეს არის `OWNER_USER_ID`.
 4. **Authentication → URL Configuration:**
    - Site URL: `https://<შენი-production-დომენი>`
