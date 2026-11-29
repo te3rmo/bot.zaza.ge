@@ -123,7 +123,7 @@ export async function runCycle(deps: CycleDeps, experimentId: string, trigger: "
       );
       const input = buildDecisionInput(deps.now().toISOString(), experiment, strategy, candles, claim.recent_decisions);
 
-      const ai = await deps.ai.decide(experiment.model, strategy.systemPrompt, input);
+      const ai = await deps.ai.decide(experiment.model, strategy.systemPrompt, input, strategy.allowedActions);
       const recorded = await repo.recordAiResult(cycle.id, leaseToken, strategy.promptVersion, input, ai);
       if (!recorded.ok) return { outcome: "lease_lost" };
 

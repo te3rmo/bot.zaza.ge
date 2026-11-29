@@ -6,6 +6,7 @@ export interface FakeAi extends DecisionClient {
   calls: number;
   lastInput: DecisionInput | null;
   lastInstructions: string | null;
+  lastAllowed: readonly string[] | null;
   next: (model: string) => AiResult;
   /** Runs while the "model is thinking" (after the request, before the result). */
   during: (() => Promise<void>) | null;
@@ -45,12 +46,14 @@ export function createFakeAi(action: Action = "HOLD"): FakeAi {
     calls: 0,
     lastInput: null,
     lastInstructions: null,
+    lastAllowed: null,
     next: (model) => decision(action, model),
     during: null,
-    async decide(model, instructions, input) {
+    async decide(model, instructions, input, allowed) {
       ai.calls += 1;
       ai.lastInput = input;
       ai.lastInstructions = instructions;
+      ai.lastAllowed = allowed ?? null;
       if (ai.during) await ai.during();
       return ai.next(model);
     },

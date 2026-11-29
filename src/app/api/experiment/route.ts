@@ -38,7 +38,7 @@ export async function POST(request: Request) {
     let result;
     if (parsed.data.action === "start") {
       const strategy = getStrategy(parsed.data.strategy);
-      if (!strategy) return jsonError(400, "UNKNOWN_STRATEGY", "ასეთი სტრატეგია არ არსებობს.");
+      if (!strategy || strategy.retired) return jsonError(400, "UNKNOWN_STRATEGY", "ასეთი სტრატეგია არ არსებობს ან აღარ იშვება.");
       // The experiment starts at its first valid quote: the same quote funds the
       // strategy portfolio and buys the benchmark's BTC, with identical cost assumptions.
       const config = getNewExperimentConfig(strategy);

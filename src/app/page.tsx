@@ -60,7 +60,7 @@ function Problem({ title, detail }: { title: string; detail: string }) {
 
 function describeNewExperiment(): string {
   try {
-    const config = getNewExperimentConfig(STRATEGIES[0]!);
+    const config = getNewExperimentConfig(STRATEGIES.find((strategy) => !strategy.retired) ?? STRATEGIES[0]!);
     return `ახალი ექსპერიმენტის პირობები: საკომისიო ${config.fee_bps} bps თითო მხარეს, slippage ${config.slippage_bps} bps, მოდელი ${config.model}.`;
   } catch (error) {
     return error instanceof ConfigError ? `კონფიგურაცია არასრულია: ${error.message}` : "კონფიგურაცია ვერ წაიკითხა.";
@@ -82,7 +82,7 @@ function Comparison({
   const live = new Set(
     rows.filter((row) => row.view.experiment.status !== "ended").map((row) => row.view.experiment.strategy_key),
   );
-  const available = STRATEGIES.filter((strategy) => !live.has(strategy.key));
+  const available = STRATEGIES.filter((strategy) => !strategy.retired && !live.has(strategy.key));
 
   return (
     <div className="panel">

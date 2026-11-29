@@ -124,8 +124,9 @@ describe("strategy prompts", () => {
     expect(new Set(STRATEGIES.map((strategy) => strategy.key)).size).toBe(STRATEGIES.length);
     expect(new Set(STRATEGIES.map((strategy) => strategy.promptVersion)).size).toBe(STRATEGIES.length);
     for (const strategy of STRATEGIES) {
-      expect(strategy.systemPrompt).toContain("HOLD is the default");
-      expect(strategy.systemPrompt).toContain("in Georgian");
+      if (strategy.allowedActions.includes("HOLD")) expect(strategy.systemPrompt).toContain("HOLD is the default");
+      else expect(strategy.systemPrompt).toContain("There is no HOLD");
+      expect(strategy.systemPrompt).toMatch(/[Ii]n Georgian/);
       expect(strategy.graceSeconds).toBeLessThan(strategy.intervalSeconds);
       // Every change_pct field the prompt mentions is actually sent.
       const mentioned = [...strategy.systemPrompt.matchAll(/change_pct\.(\w+)/g)].map((match) => match[1]);
@@ -133,5 +134,46 @@ describe("strategy prompts", () => {
       for (const name of mentioned) expect(sent).toContain(name);
     }
     expect(DIP_4H_PROMPT).toContain("mean reversion");
+  });
+});
+
+describe("strategies without HOLD", () => {
+  const noHold = STRATEGIES.filter((strategy) => !strategy.allowedActions.includes("HOLD"));
+
+  it("there are three of them, all startable, on ETH 15-minute candles, with distinct prompts", () => {
+    expect(noHold.map((strategy) => strategy.key)).toEqual(["eth-trend-15m-nh", "eth-dip-15m-nh", "eth-breakout-15m-nh"]);
+    expect(new Set(noHold.map((strategy) => strategy.systemPrompt)).size).toBe(3);
+    for (const strategy of noHold) {
+      expect(strategy.retired).toBeUndefined();
+      expect(strategy).toMatchObject({ symbol: "ETHUSDT", intervalSeconds: 900, durationSeconds: 7200 });
+      expect(strategy.allowedActions).toEqual(["BUY", "SELL"]);
+      expect(strategy.systemPrompt).toContain("Estimate P_up");
+      expect(strategy.systemPrompt).toContain("ზრდის შანსი: NN%.");
+      expect(strategy.systemPrompt).not.toMatch(/BTC|4-hour|\b4h\b|7d/);
+    }
+    // The HOLD-based ETH presets stay defined for running experiments but cannot be started.
+    expect(STRATEGIES.filter((strategy) => strategy.retired).map((strategy) => strategy.key)).toEqual([
+      "eth-trend-15m", "eth-dip-15m", "eth-breakout-15m",
+    ]);
+  });
+
+  it("the request schema offers only BUY and SELL, and a HOLD answer is rejected", async () => {
+    let body: Record<string, unknown> = {};
+    const answer = (action: string) =>
+      createOpenAiClient({
+        apiKey: "sk-test", timeoutMs: 1000, maxOutputTokens: 500,
+        fetchImpl: (async (_url: string | URL | Request, init?: RequestInit) => {
+          body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+          return new Response(JSON.stringify(completed(JSON.stringify({ action, rationale: "ზრდის შანსი: 55%. სატესტო." }))), { status: 200 });
+        }) as typeof fetch,
+      }).decide("test-model", noHold[0]!.systemPrompt, input, noHold[0]!.allowedActions);
+
+    expect(await answer("BUY")).toMatchObject({ ok: true, action: "BUY" });
+    expect(body.text).toMatchObject({ format: { strict: true, schema: { properties: { action: { enum: ["BUY", "SELL"] } } } } });
+    expect(await answer("SELL")).toMatchObject({ ok: true, action: "SELL" });
+    expect(await answer("HOLD")).toMatchObject({ ok: false, code: "AI_INVALID_RESPONSE", retryable: false });
+
+    expect(parseDecisionResponse(completed('{"action":"HOLD","rationale":"x"}'))).toMatchObject({ ok: true, action: "HOLD" });
+    expect(parseDecisionResponse(completed('{"action":"HOLD","rationale":"x"}'), ["BUY", "SELL"])).toMatchObject({ ok: false });
   });
 });

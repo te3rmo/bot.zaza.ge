@@ -858,3 +858,36 @@ describe("ETH on 15-minute candles, time-boxed", () => {
     expect(symbols).toEqual([{ symbol: "BTCUSDT" }, { symbol: "ETHUSDT" }]);
   });
 });
+
+describe("strategies without HOLD", () => {
+  it("passes the BUY/SELL-only action list to the model and trades on every decision", async () => {
+    const QUARTER = 15 * 60 * 1000;
+    await setTime("2026-01-10T08:05:00.000Z");
+    market.quote = { bid: "3000.00", ask: "3000.10" };
+    const exp = await startStrategy("eth-trend-15m-nh");
+    expect(exp.prompt_version).toBe("eth-15m-trend-nohold-v1");
+
+    await setTime("2026-01-10T08:17:00.000Z");
+    market.klines1h = makeKlines(Date.parse("2026-01-10T08:00:00.000Z"), 61, true, QUARTER);
+    ai.next = (model) => decision("BUY", model);
+    const first = await runCycle(deps, "cron");
+    expect(first).toMatchObject({ outcome: "finished", cycle: { outcome_code: "FILLED", executed_action: "BUY" } });
+    expect(ai.lastAllowed).toEqual(["BUY", "SELL"]);
+    expect(ai.lastInstructions).toContain("There is no HOLD");
+
+    await setTime("2026-01-10T08:32:00.000Z");
+    market.klines1h = makeKlines(Date.parse("2026-01-10T08:15:00.000Z"), 61, true, QUARTER);
+    ai.next = (model) => decision("SELL", model);
+    const second = await runCycle(deps, "cron");
+    expect(second).toMatchObject({ outcome: "finished", cycle: { outcome_code: "FILLED", executed_action: "SELL" } });
+    expect(await count("fills")).toBe(2);
+    await expectLedgerReconciles();
+  });
+
+  it("the HOLD-based strategies still send all three actions", async () => {
+    await startStrategy("trend-4h");
+    await setTime(RUN);
+    await runCycle(deps, "cron");
+    expect(ai.lastAllowed).toEqual(["BUY", "SELL", "HOLD"]);
+  });
+});

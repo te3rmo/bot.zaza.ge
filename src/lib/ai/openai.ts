@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { Action } from "@/lib/trading/math";
-import { DECISION_JSON_SCHEMA, type DecisionInput } from "./prompt";
+import { ALL_ACTIONS, decisionJsonSchema, type DecisionInput } from "./prompt";
 
 export type AiErrorCode =
   | "AI_TIMEOUT"
@@ -35,8 +35,11 @@ export type AiResult =
   | (AiBase & { ok: false; code: AiErrorCode; retryable: boolean; message: string });
 
 export interface DecisionClient {
-  /** `instructions` is the strategy's system prompt. */
-  decide(model: string, instructions: string, input: DecisionInput): Promise<AiResult>;
+  /**
+   * `instructions` is the strategy's system prompt. `allowed` lists the actions the
+   * strategy may choose (default: all three); anything else is an invalid response.
+   */
+  decide(model: string, instructions: string, input: DecisionInput, allowed?: readonly Action[]): Promise<AiResult>;
 }
 
 export interface OpenAiClientOptions {
@@ -84,7 +87,7 @@ export type ParsedDecision =
   | { ok: false; code: AiErrorCode; message: string };
 
 /** Server-side validation of a Responses API body. Nothing from the model is trusted. */
-export function parseDecisionResponse(body: unknown): ParsedDecision {
+export function parseDecisionResponse(body: unknown, allowed: readonly Action[] = ALL_ACTIONS): ParsedDecision {
   const root = asRecord(body);
   if (!root) return { ok: false, code: "AI_INVALID_RESPONSE", message: "Response body is not an object." };
 
@@ -122,6 +125,9 @@ export function parseDecisionResponse(body: unknown): ParsedDecision {
   if (!parsed.success) {
     return { ok: false, code: "AI_INVALID_RESPONSE", message: "Model output does not match the decision schema." };
   }
+  if (!allowed.includes(parsed.data.action)) {
+    return { ok: false, code: "AI_INVALID_RESPONSE", message: `Model chose ${parsed.data.action}, which this strategy does not allow.` };
+  }
   return { ok: true, action: parsed.data.action, rationale: parsed.data.rationale };
 }
 
@@ -155,7 +161,7 @@ export function createOpenAiClient(options: OpenAiClientOptions): DecisionClient
   const url = `${(options.baseUrl ?? "https://api.openai.com/v1").replace(/\/+$/, "")}/responses`;
 
   return {
-    async decide(model, instructions, input) {
+    async decide(model, instructions, input, allowed = ALL_ACTIONS) {
       const startedAt = now().toISOString();
       const fail = (
         code: AiErrorCode,
@@ -179,7 +185,7 @@ export function createOpenAiClient(options: OpenAiClientOptions): DecisionClient
         instructions,
         input: JSON.stringify(input),
         text: {
-          format: { type: "json_schema", name: "trading_decision", strict: true, schema: DECISION_JSON_SCHEMA },
+          format: { type: "json_schema", name: "trading_decision", strict: true, schema: decisionJsonSchema(allowed) },
         },
         max_output_tokens: options.maxOutputTokens,
         store: false,
@@ -225,7 +231,7 @@ export function createOpenAiClient(options: OpenAiClientOptions): DecisionClient
 
       const usage = parseUsage(asRecord(body)?.usage);
       const trimmed = trimResponse(body);
-      const parsed = parseDecisionResponse(body);
+      const parsed = parseDecisionResponse(body, allowed);
       if (!parsed.ok) return fail(parsed.code, parsed.message, false, { usage, response: trimmed });
 
       return {
