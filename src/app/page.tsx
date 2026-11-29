@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
+import { AutoRefresh } from "@/components/AutoRefresh";
 import { CandleChart } from "@/components/CandleChart";
 import { ConnectivityCheck } from "@/components/ConnectivityCheck";
 import { Controls, LogoutButton, StartButton } from "@/components/Controls";
@@ -405,14 +406,25 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
   const liveError = fetched.find((item) => item.error)?.error ?? null;
 
   const pricing = getAiPricing();
-  const rows = data.experiments.map((view) => ({
-    view,
-    metrics: computeMetrics(
+  // Running experiments first, then paused, then finished. Inside a group the fastest
+  // candles come first (they change most often), then the newest. The first row is the
+  // one opened by default.
+  const statusRank = { running: 0, paused: 1, ended: 2 } as const;
+  const rows = data.experiments
+    .map((view) => ({
       view,
-      view.experiment.status === "ended" ? null : (quotes.get(view.experiment.symbol) ?? null),
-      pricing,
-    ),
-  }));
+      metrics: computeMetrics(
+        view,
+        view.experiment.status === "ended" ? null : (quotes.get(view.experiment.symbol) ?? null),
+        pricing,
+      ),
+    }))
+    .sort(
+      (a, b) =>
+        statusRank[a.view.experiment.status] - statusRank[b.view.experiment.status] ||
+        a.view.experiment.interval_seconds - b.view.experiment.interval_seconds ||
+        new Date(b.view.experiment.started_at).getTime() - new Date(a.view.experiment.started_at).getTime(),
+    );
   const requested = (await searchParams).e;
   const requestedId = Array.isArray(requested) ? requested[0] : requested;
   const selected = rows.find((row) => row.view.experiment.id === requestedId) ?? rows[0] ?? null;
@@ -440,6 +452,7 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
   return (
     <>
       <Header />
+      <AutoRefresh seconds={15} renderedAt={new Date().toISOString()} />
       <Comparison rows={rows} selectedId={selected?.view.experiment.id ?? null} />
       {data.ended_count > 0 ? (
         <p className="muted small" style={{ margin: "-8px 0 16px" }}>ერთი გადაწყვეტილების გარეშე დასრულებული ექსპერიმენტები: {data.ended_count} (ინახება ბაზაში, აქ არ ჩანს).</p>
