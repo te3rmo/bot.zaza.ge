@@ -3,7 +3,7 @@ import { formatAmount } from "@/lib/format";
 import { ACTION_LABEL, describeCycle } from "@/lib/labels";
 import { formatTbilisi } from "@/lib/time";
 
-export function Journal({ cycles, nowIso }: { cycles: Cycle[]; nowIso: string }) {
+export function Journal({ cycles, nowIso, base = "BTC" }: { cycles: Cycle[]; nowIso: string; base?: string }) {
   if (cycles.length === 0) {
     return (
       <p className="muted">
@@ -15,7 +15,7 @@ export function Journal({ cycles, nowIso }: { cycles: Cycle[]; nowIso: string })
   return (
     <div className="journal">
       {cycles.map((cycle) => {
-        const text = describeCycle(cycle, nowIso);
+        const text = describeCycle(cycle, nowIso, base);
         return (
           <article className="entry" key={cycle.id}>
             <div className="entry-head">

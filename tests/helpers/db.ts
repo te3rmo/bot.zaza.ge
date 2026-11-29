@@ -4,7 +4,11 @@ import { PGlite } from "@electric-sql/pglite";
 import { createRepo, type Repo } from "@/lib/db/repo";
 import type { Rpc } from "@/lib/db/rpc";
 
-const MIGRATIONS = ["20261128000001_core.sql", "20261129000001_parallel_experiments.sql"].map((name) =>
+const MIGRATIONS = [
+  "20261128000001_core.sql",
+  "20261129000001_parallel_experiments.sql",
+  "20261129000002_markets_and_durations.sql",
+].map((name) =>
   fileURLToPath(new URL(`../../supabase/migrations/${name}`, import.meta.url)),
 );
 

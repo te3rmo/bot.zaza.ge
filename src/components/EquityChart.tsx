@@ -12,7 +12,7 @@ const HEIGHT = 240;
 const PAD = { top: 12, right: 12, bottom: 26, left: 62 };
 
 /** Two comparable equity lines drawn from the SAME sampled valuation points. */
-export function EquityChart({ points }: { points: Point[] }) {
+export function EquityChart({ points, base = "BTC" }: { points: Point[]; base?: string }) {
   if (points.length < 2) {
     return <p className="muted">გრაფიკი გამოჩნდება, როცა მინიმუმ ორი შეფასება დაგროვდება (ახლა: {points.length}).</p>;
   }
@@ -38,9 +38,9 @@ export function EquityChart({ points }: { points: Point[] }) {
     <div>
       <div className="legend">
         <span><i style={{ background: "var(--strategy)" }} />AI სტრატეგია</span>
-        <span><i style={{ background: "var(--benchmark)" }} />BTC-ის ყიდვა და შენახვა</span>
+        <span><i style={{ background: "var(--benchmark)" }} />{base}-ის ყიდვა და შენახვა</span>
       </div>
-      <svg className="chart" viewBox={`0 0 ${WIDTH} ${HEIGHT}`} role="img" aria-label="კაპიტალის გრაფიკი: AI სტრატეგია და BTC-ის ყიდვა-შენახვა">
+      <svg className="chart" viewBox={`0 0 ${WIDTH} ${HEIGHT}`} role="img" aria-label={`კაპიტალის გრაფიკი: AI სტრატეგია და ${base}-ის ყიდვა-შენახვა`}>
         {ticks.map((tick) => (
           <g key={tick}>
             <line x1={PAD.left} x2={WIDTH - PAD.right} y1={y(tick)} y2={y(tick)} stroke="var(--border)" strokeWidth="1" />

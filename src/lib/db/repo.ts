@@ -10,12 +10,13 @@ const timestamp = z.string().min(10);
 export const experimentSchema = z.object({
   id: z.string().uuid(),
   owner_id: z.string().uuid(),
-  symbol: z.literal("BTCUSDT"),
+  symbol: z.enum(["BTCUSDT", "ETHUSDT"]),
   status: z.enum(["running", "paused", "ended"]),
   strategy_key: z.string().min(1),
   started_at: timestamp,
   paused_at: timestamp.nullable(),
   ended_at: timestamp.nullable(),
+  auto_end_at: timestamp.nullable(),
   interval_seconds: z.number().int(),
   initial_cash_usdt: numeric,
   trade_notional_usdt: numeric,
@@ -166,7 +167,7 @@ export type ExperimentView = z.infer<typeof experimentViewSchema>;
 export const dashboardSchema = z.object({
   now: timestamp,
   ended_count: z.number().int(),
-  /** Live (running or paused) experiments, oldest first. */
+  /** Live experiments plus ended ones that completed at least one cycle, oldest first. */
   experiments: z.array(experimentViewSchema),
 });
 export type Dashboard = z.infer<typeof dashboardSchema>;
@@ -201,7 +202,10 @@ function parse<T>(schema: z.ZodType<T>, value: unknown, fn: string): T {
 
 export interface ExperimentConfig {
   strategy_key: string;
+  symbol: string;
   interval_seconds: number;
+  /** null = runs until it is ended by hand. */
+  duration_seconds: number | null;
   initial_cash_usdt: string;
   trade_notional_usdt: string;
   min_trade_usdt: string;

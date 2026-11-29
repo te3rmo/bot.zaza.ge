@@ -3,13 +3,13 @@ import { QuoteError, validateQuote } from "@/lib/trading/math";
 import { KLINE_REQUEST_LIMIT } from "./candles";
 import { MarketDataError } from "./errors";
 
-export const SYMBOL = "BTCUSDT";
+export const DEFAULT_SYMBOL = "BTCUSDT";
 
 export interface MarketClient {
-  /** Raw kline rows (unvalidated) for BTCUSDT at the given candle length. */
-  fetchKlines(interval?: "4h" | "1h"): Promise<unknown>;
-  /** A fresh, uncached best bid/ask. */
-  fetchQuote(): Promise<Quote>;
+  /** Raw kline rows (unvalidated) at the given candle length (default 4h, BTCUSDT). */
+  fetchKlines(interval?: "4h" | "1h" | "15m", symbol?: string): Promise<unknown>;
+  /** A fresh, uncached best bid/ask (default BTCUSDT). */
+  fetchQuote(symbol?: string): Promise<Quote>;
   /** Exchange server time in ms; used by the connectivity check. */
   fetchServerTime(): Promise<number>;
 }
@@ -83,21 +83,21 @@ export function createBinanceClient(options: BinanceClientOptions): MarketClient
   }
 
   return {
-    fetchKlines(interval = "4h") {
-      return getJson(`/api/v3/klines?symbol=${SYMBOL}&interval=${interval}&limit=${KLINE_REQUEST_LIMIT}`);
+    fetchKlines(interval = "4h", symbol = DEFAULT_SYMBOL) {
+      return getJson(`/api/v3/klines?symbol=${symbol}&interval=${interval}&limit=${KLINE_REQUEST_LIMIT}`);
     },
 
-    async fetchQuote() {
+    async fetchQuote(symbol = DEFAULT_SYMBOL) {
       // Timestamp taken BEFORE the request: the quote can only be newer than this,
       // so age checks based on it are conservative.
       const at = now().toISOString();
-      const body = await getJson(`/api/v3/ticker/bookTicker?symbol=${SYMBOL}`);
+      const body = await getJson(`/api/v3/ticker/bookTicker?symbol=${symbol}`);
       if (typeof body !== "object" || body === null) {
         throw new MarketDataError("MARKET_INVALID_DATA", "Book ticker response is not an object.");
       }
       const record = body as Record<string, unknown>;
-      if (record.symbol !== SYMBOL || typeof record.bidPrice !== "string" || typeof record.askPrice !== "string") {
-        throw new MarketDataError("MARKET_INVALID_DATA", "Book ticker response is missing bid/ask for BTCUSDT.");
+      if (record.symbol !== symbol || typeof record.bidPrice !== "string" || typeof record.askPrice !== "string") {
+        throw new MarketDataError("MARKET_INVALID_DATA", `Book ticker response is missing bid/ask for ${symbol}.`);
       }
       try {
         validateQuote({ bid: record.bidPrice, ask: record.askPrice });

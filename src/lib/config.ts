@@ -120,7 +120,9 @@ export function getBinanceBaseUrl(): string {
 export function getNewExperimentConfig(strategy: StrategyPreset): ExperimentConfig {
   return {
     strategy_key: strategy.key,
+    symbol: strategy.symbol,
     interval_seconds: strategy.intervalSeconds,
+    duration_seconds: strategy.durationSeconds,
     initial_cash_usdt: "1000",
     trade_notional_usdt: "100",
     min_trade_usdt: "5",

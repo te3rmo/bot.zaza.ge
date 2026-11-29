@@ -13,7 +13,7 @@ import { MarketDataError } from "@/lib/market/errors";
 import { computeMetrics, type DashboardMetrics } from "@/lib/metrics";
 import { sanitizeMessage } from "@/lib/sanitize";
 import { getMarket, getRepo } from "@/lib/server/container";
-import { STRATEGIES, strategyLabel } from "@/lib/strategies";
+import { baseAsset, STRATEGIES, strategyLabel } from "@/lib/strategies";
 import { formatTbilisi, nextScheduledRun } from "@/lib/time";
 import { D, type Quote } from "@/lib/trading/math";
 
@@ -25,7 +25,7 @@ function Header() {
   return (
     <div className="topbar">
       <div className="title">
-        <h1>BTCUSDT AI ბოტი</h1>
+        <h1>AI სავაჭრო ბოტი</h1>
         <span className="paper-badge">Paper Trading</span>
       </div>
       <LogoutButton />
@@ -75,7 +75,9 @@ function Comparison({
   rows: Array<{ view: ExperimentView; metrics: DashboardMetrics }>;
   selectedId: string | null;
 }) {
-  const live = new Set(rows.map((row) => row.view.experiment.strategy_key));
+  const live = new Set(
+    rows.filter((row) => row.view.experiment.status !== "ended").map((row) => row.view.experiment.strategy_key),
+  );
   const available = STRATEGIES.filter((strategy) => !live.has(strategy.key));
 
   return (
@@ -119,7 +121,7 @@ function Comparison({
         <p>აქ ჯერ არც ერთი გაშვებული ექსპერიმენტი, გადაწყვეტილება ან გარიგება არ არსებობს.</p>
       )}
       <p className="muted small" style={{ marginTop: 10 }}>
-        თითო სტრატეგიას თავისი 1 000 ვირტუალური USDT და თავისი „ყიდვა და შენახვა“ პორტფელი აქვს, რომელიც მისი დაწყების მომენტის ფასით იყიდა BTC.
+        თითო სტრატეგიას თავისი 1 000 ვირტუალური USDT და თავისი „ყიდვა და შენახვა“ პორტფელი აქვს, რომელიც მისი დაწყების მომენტის ფასით იყიდა იმავე მონეტას (BTC ან ETH).
         ამიტომ სტრატეგიები ერთმანეთს „სხვაობით“ შეადარე (სტრატეგიის უკუგებას გამოკლებული მისივე „ყიდვა და შენახვა“) და არა კაპიტალით:
         სხვადასხვა დროს დაწყებულებს სხვადასხვა საწყისი ფასი აქვთ.
       </p>
@@ -143,7 +145,7 @@ function Comparison({
             </tbody>
           </table>
           <p className="muted small" style={{ marginTop: 10 }}>
-            „დაწყება“ ქმნის ექსპერიმენტს 1 000 ვირტუალური USDT-ით მხოლოდ BTCUSDT spot წყვილზე. რეალური ფული, ბირჟის გასაღებები და რეალური ორდერები არ გამოიყენება. {describeNewExperiment()}
+            „დაწყება“ ქმნის ექსპერიმენტს 1 000 ვირტუალური USDT-ით, სტრატეგიაში მითითებულ spot წყვილზე (BTCUSDT ან ETHUSDT). რეალური ფული, ბირჟის გასაღებები და რეალური ორდერები არ გამოიყენება. {describeNewExperiment()}
           </p>
         </>
       ) : null}
@@ -168,7 +170,10 @@ function Detail({
 }) {
   const { experiment, eligibility, cycles, snapshots, totals } = view;
   const intervalMs = experiment.interval_seconds * 1000;
-  const candleLabel = experiment.interval_seconds === 3600 ? "1-საათიანი" : "4-საათიანი";
+  const candleLabel =
+    experiment.interval_seconds === 900 ? "15-წუთიანი" : experiment.interval_seconds === 3600 ? "1-საათიანი" : "4-საათიანი";
+  const base = baseAsset(experiment.symbol);
+  const ended = experiment.status === "ended";
 
   return (
     <>
@@ -177,6 +182,12 @@ function Detail({
           <h2 style={{ margin: 0 }}>{strategyLabel(experiment.strategy_key)}</h2>
           <StatusBadge status={experiment.status} />
         </div>
+        {experiment.auto_end_at && !ended ? (
+          <p className="muted small">ეს ექსპერიმენტი დროში შეზღუდულია და ავტომატურად დასრულდება {formatTbilisi(experiment.auto_end_at, true)}-ის შემდეგ პირველ გაშვებაზე.</p>
+        ) : null}
+        {ended ? (
+          <p className="muted small">დასრულდა {formatTbilisi(experiment.ended_at)}-ზე. ქვემოთ ნაჩვენებია ბოლო შენახული შეფასება; ის აღარ იცვლება.</p>
+        ) : null}
         <Controls
           experimentId={experiment.id}
           status={experiment.status}
@@ -192,7 +203,7 @@ function Detail({
           <div className={`sub ${trend(metrics.strategy.netReturn)}`}>{formatPercent(metrics.strategy.netReturn)} საწყისთან</div>
         </div>
         <div className="card">
-          <div className="label">ყიდვა და შენახვა (BTC)</div>
+          <div className="label">ყიდვა და შენახვა ({base})</div>
           <div className="value">{formatAmount(metrics.benchmark.equityUsdt)} USDT</div>
           <div className={`sub ${trend(metrics.benchmark.netReturn)}`}>{formatPercent(metrics.benchmark.netReturn)} საწყისთან</div>
         </div>
@@ -202,12 +213,12 @@ function Detail({
           <div className="sub">ვირტუალური</div>
         </div>
         <div className="card">
-          <div className="label">BTC პოზიცია</div>
+          <div className="label">{base} პოზიცია</div>
           <div className="value">{formatBtc(metrics.strategy.btcQty)}</div>
           <div className="sub">≈ {formatAmount(metrics.strategy.btcValueUsdt)} USDT (bid-ით)</div>
         </div>
         <div className="card">
-          <div className="label">BTC ფასი (bid)</div>
+          <div className="label">{base} ფასი (bid)</div>
           <div className="value">{formatAmount(metrics.valuation.bid)}</div>
           <div className="sub">
             {formatTbilisi(metrics.valuation.at)} · {metrics.valuation.source === "live" ? "ცოცხალი" : `ბოლო შენახული${liveError ? ` (ცოცხალი ფასი მიუწვდომელია: ${liveError})` : ""}`}
@@ -224,7 +235,7 @@ function Detail({
 
       <div className="panel">
         <h2>კაპიტალის შედარება</h2>
-        <EquityChart points={snapshots} />
+        <EquityChart points={snapshots} base={base} />
       </div>
 
       <div className="panel">
@@ -291,18 +302,18 @@ function Detail({
         <ul className="plain muted small">
           <li>ეს არის paper trading: ფული ვირტუალურია, რეალური ორდერები არ იგზავნება, ბირჟის გასაღებები არ გამოიყენება.</li>
           <li>ყიდვა სრულდება ask ფასზე, გაყიდვა bid ფასზე; ორივეს ემატება არასასურველი slippage {experiment.slippage_bps} bps და საკომისიო {experiment.fee_bps} bps თითო მხარეს. ეს დაშვებებია და არა ბირჟის რეალური პირობები.</li>
-          <li>ერთი გადაწყვეტილება: ყიდვა მაქსიმუმ {formatAmount(experiment.trade_notional_usdt)} USDT (საკომისიოს ჩათვლით), გაყიდვა მაქსიმუმ {formatAmount(experiment.trade_notional_usdt)} USDT-ის BTC. ზომას კოდი ადგენს და არა მოდელი.</li>
+          <li>ერთი გადაწყვეტილება: ყიდვა მაქსიმუმ {formatAmount(experiment.trade_notional_usdt)} USDT (საკომისიოს ჩათვლით), გაყიდვა მაქსიმუმ {formatAmount(experiment.trade_notional_usdt)} USDT-ის {base}. ზომას კოდი ადგენს და არა მოდელი.</li>
           <li>ორივე პორტფელი ფასდება ერთსა და იმავე დროს, ერთი და იმავე bid ფასით. გასვლის (ლიკვიდაციის) ჰიპოთეტური ხარჯები კაპიტალში ჩათვლილი არ არის, არც ერთ პორტფელში.</li>
-          <li>„ყიდვა და შენახვა“ დაწყებისას ერთხელ ყიდულობს BTC-ს {formatAmount(experiment.initial_cash_usdt)} USDT-ით იმავე ask + slippage + საკომისიო პირობებით (შესვლის ფასი {formatAmount(experiment.benchmark_entry_price)} USDT).</li>
+          <li>„ყიდვა და შენახვა“ დაწყებისას ერთხელ ყიდულობს {base}-ს {formatAmount(experiment.initial_cash_usdt)} USDT-ით იმავე ask + slippage + საკომისიო პირობებით (შესვლის ფასი {formatAmount(experiment.benchmark_entry_price)} USDT).</li>
           <li>ვარდნა ითვლება მხოლოდ შენახულ შეფასებებზე (დაწყება და ყოველი ციკლი), ამიტომ შუალედური რყევები მასში არ ჩანს.</li>
           <li>ციკლი მუშავდება {candleLabel} UTC სანთლის დახურვიდან {Math.round(experiment.grace_seconds / 60)} წუთის განმავლობაში. გამოტოვებული ციკლები უკანა თარიღით არ სრულდება.</li>
-          <li>დაწყება: {formatTbilisi(experiment.started_at)} · მოდელი: {experiment.model} · პრომპტი: {experiment.prompt_version} · დრო ყველგან თბილისისაა.</li>
+          <li>წყვილი: {experiment.symbol} · დაწყება: {formatTbilisi(experiment.started_at)} · მოდელი: {experiment.model} · პრომპტი: {experiment.prompt_version} · დრო ყველგან თბილისისაა.</li>
         </ul>
       </div>
 
       <div className="panel">
         <h2>გადაწყვეტილებების ჟურნალი</h2>
-        <Journal cycles={cycles} nowIso={nowIso} />
+        <Journal cycles={cycles} nowIso={nowIso} base={base} />
         {totals.cycles > cycles.length ? (
           <p className="muted small" style={{ marginTop: 10 }}>ნაჩვენებია ბოლო {cycles.length} ჩანაწერი {totals.cycles}-დან.</p>
         ) : null}
@@ -329,18 +340,31 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
     );
   }
 
-  let liveQuote: Quote | null = null;
-  let liveError: string | null = null;
-  if (data.experiments.length > 0) {
-    try {
-      liveQuote = await getMarket(4_000).fetchQuote();
-    } catch (error) {
-      liveError = error instanceof MarketDataError ? error.code : "MARKET_ERROR";
-    }
-  }
+  // One fresh quote per traded pair. Ended experiments are NOT revalued: their result
+  // is frozen at their last stored valuation.
+  const liveSymbols = [...new Set(data.experiments.filter((view) => view.experiment.status !== "ended").map((view) => view.experiment.symbol))];
+  const fetched = await Promise.all(
+    liveSymbols.map(async (symbol): Promise<{ symbol: string; quote: Quote | null; error: string | null }> => {
+      try {
+        return { symbol, quote: await getMarket(4_000).fetchQuote(symbol), error: null };
+      } catch (error) {
+        return { symbol, quote: null, error: error instanceof MarketDataError ? error.code : "MARKET_ERROR" };
+      }
+    }),
+  );
+  const quotes = new Map<string, Quote>();
+  for (const item of fetched) if (item.quote) quotes.set(item.symbol, item.quote);
+  const liveError = fetched.find((item) => item.error)?.error ?? null;
 
   const pricing = getAiPricing();
-  const rows = data.experiments.map((view) => ({ view, metrics: computeMetrics(view, liveQuote, pricing) }));
+  const rows = data.experiments.map((view) => ({
+    view,
+    metrics: computeMetrics(
+      view,
+      view.experiment.status === "ended" ? null : (quotes.get(view.experiment.symbol) ?? null),
+      pricing,
+    ),
+  }));
   const requested = (await searchParams).e;
   const requestedId = Array.isArray(requested) ? requested[0] : requested;
   const selected = rows.find((row) => row.view.experiment.id === requestedId) ?? rows[0] ?? null;
@@ -350,7 +374,7 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
       <Header />
       <Comparison rows={rows} selectedId={selected?.view.experiment.id ?? null} />
       {data.ended_count > 0 ? (
-        <p className="muted small" style={{ margin: "-8px 0 16px" }}>დასრულებული ექსპერიმენტები: {data.ended_count} (ინახება ბაზაში, აქ არ ჩანს).</p>
+        <p className="muted small" style={{ margin: "-8px 0 16px" }}>ერთი გადაწყვეტილების გარეშე დასრულებული ექსპერიმენტები: {data.ended_count} (ინახება ბაზაში, აქ არ ჩანს).</p>
       ) : null}
       {selected ? (
         <Detail view={selected.view} metrics={selected.metrics} pricing={pricing} now={new Date(data.now)} nowIso={data.now} liveError={liveError} />

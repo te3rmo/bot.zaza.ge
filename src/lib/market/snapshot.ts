@@ -49,8 +49,8 @@ function pctChange(closes: readonly number[], candlesBack: number): number {
 }
 
 export interface MarketSnapshot {
-  symbol: "BTCUSDT";
-  interval: "4h" | "1h";
+  symbol: string;
+  interval: "4h" | "1h" | "15m";
   candle_count: number;
   last_closed_candle_close_time_utc: string;
   last_close: number;
@@ -68,7 +68,8 @@ export interface MarketSnapshot {
 }
 
 export interface SnapshotSpec {
-  interval: "4h" | "1h";
+  symbol?: string;
+  interval: "4h" | "1h" | "15m";
   changes: ReadonlyArray<readonly [label: string, candlesBack: number]>;
 }
 
@@ -85,7 +86,7 @@ export function buildMarketSnapshot(candles: readonly Candle[], spec: SnapshotSp
   const sma50 = sma(closes, 50);
 
   return {
-    symbol: "BTCUSDT",
+    symbol: spec.symbol ?? "BTCUSDT",
     interval: spec.interval,
     candle_count: candles.length,
     last_closed_candle_close_time_utc: new Date(last.closeTime + 1).toISOString(),

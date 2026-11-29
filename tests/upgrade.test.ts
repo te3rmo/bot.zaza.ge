@@ -73,6 +73,7 @@ describe("upgrading a live database", () => {
 
       // The upgrade.
       await pg.exec(migration("20261129000001_parallel_experiments.sql"));
+      await pg.exec(migration("20261129000002_markets_and_durations.sql"));
 
       const rows = (
         await pg.query<{ id: string; status: string; strategy_key: string; interval_seconds: number; cash: string; cycles: number }>(

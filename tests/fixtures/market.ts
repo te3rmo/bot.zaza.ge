@@ -43,6 +43,7 @@ export interface FakeMarket extends MarketClient {
   /** Served for 1h requests when set; otherwise `klines` is served for every interval. */
   klines1h: unknown;
   requestedIntervals: string[];
+  requestedSymbols: string[];
   failQuote: Error | null;
   failKlines: Error | null;
 }
@@ -55,16 +56,19 @@ export function createFakeMarket(now: () => Date, klines: unknown, quote = { bid
     klines,
     klines1h: null,
     requestedIntervals: [],
+    requestedSymbols: [],
     failQuote: null,
     failKlines: null,
-    async fetchKlines(interval = "4h") {
+    async fetchKlines(interval = "4h", symbol = "BTCUSDT") {
       market.klineCalls += 1;
       market.requestedIntervals.push(interval);
+      market.requestedSymbols.push(symbol);
       if (market.failKlines) throw market.failKlines;
-      return interval === "1h" && market.klines1h ? market.klines1h : market.klines;
+      return interval !== "4h" && market.klines1h ? market.klines1h : market.klines;
     },
-    async fetchQuote() {
+    async fetchQuote(symbol = "BTCUSDT") {
       market.quoteCalls += 1;
+      market.requestedSymbols.push(symbol);
       if (market.failQuote) throw market.failQuote;
       return { ...market.quote, at: now().toISOString() };
     },

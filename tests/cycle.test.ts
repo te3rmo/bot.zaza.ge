@@ -20,7 +20,9 @@ const OPEN_MS = Date.parse(CLOSE) - INTERVAL_MS;
 
 const config: ExperimentConfig = {
   strategy_key: "trend-4h",
+  symbol: "BTCUSDT",
   interval_seconds: 14400,
+  duration_seconds: null,
   initial_cash_usdt: "1000",
   trade_notional_usdt: "100",
   min_trade_usdt: "5",
@@ -67,7 +69,9 @@ async function startStrategy(key: string) {
   if (!strategy) throw new Error(`unknown strategy ${key}`);
   const result = await startExperiment(OWNER, {
     strategy_key: strategy.key,
+    symbol: strategy.symbol,
     interval_seconds: strategy.intervalSeconds,
+    duration_seconds: strategy.durationSeconds,
     grace_seconds: strategy.graceSeconds,
     prompt_version: strategy.promptVersion,
   });
@@ -93,13 +97,13 @@ async function count(table: string): Promise<number> {
 async function expectLedgerReconciles() {
   const [row] = await db.rows<{ cash_diff: string; btc_diff: string }>(`
     select (e.cash_usdt - coalesce(sum(l.amount) filter (where l.asset = 'USDT'), 0))::text as cash_diff,
-           (e.btc_qty - coalesce(sum(l.amount) filter (where l.asset = 'BTC'), 0))::text as btc_diff
+           (e.btc_qty - coalesce(sum(l.amount) filter (where l.asset <> 'USDT'), 0))::text as btc_diff
     from experiments e
     left join ledger_entries l on l.experiment_id = e.id and l.portfolio = 'strategy'
     group by e.id`);
   const rows = await db.rows<{ cash_diff: string; btc_diff: string }>(`
     select (e.cash_usdt - coalesce(sum(l.amount) filter (where l.asset = 'USDT'), 0))::text as cash_diff,
-           (e.btc_qty - coalesce(sum(l.amount) filter (where l.asset = 'BTC'), 0))::text as btc_diff
+           (e.btc_qty - coalesce(sum(l.amount) filter (where l.asset <> 'USDT'), 0))::text as btc_diff
     from experiments e
     left join ledger_entries l on l.experiment_id = e.id and l.portfolio = 'strategy'
     group by e.id`);
@@ -204,6 +208,7 @@ describe("one cycle", () => {
     // The model received market data, balances and exposure, and nothing else decided the size.
     expect(ai.lastInput?.market.candle_count).toBe(60);
     expect(ai.lastInput?.portfolio.cash_usdt).toBe("1000.00");
+    expect(ai.lastInput?.portfolio.btc_qty).toBe("0.00000000");
     expect(ai.lastInput?.portfolio.exposure_pct).toBe("0.0");
   });
 
@@ -712,9 +717,12 @@ describe("parallel experiments", () => {
     expect((await runCycle(deps, "manual")).outcome).toBe("no_experiment");
     expect(await db.repo.listRunning(OWNER)).toEqual([]);
 
+    // The ended experiment ran, so its result stays visible (and frozen).
     const dashboard = await db.repo.getDashboard(OWNER);
-    expect(dashboard.experiments).toEqual([]);
-    expect(dashboard.ended_count).toBe(1);
+    expect(dashboard.experiments).toHaveLength(1);
+    expect(dashboard.experiments[0]?.experiment.status).toBe("ended");
+    expect(dashboard.experiments[0]?.eligibility).toMatchObject({ eligible: false, reason: "ended" });
+    expect(dashboard.ended_count).toBe(0);
     expect(await count("fills")).toBe(1);
 
     const second = await startStrategy("trend-4h");
@@ -744,5 +752,109 @@ describe("strategy prompts", () => {
     await runCycle(deps, "cron");
     expect(ai.lastInstructions).toBe(DIP_4H_PROMPT);
     expect(ai.lastInstructions).not.toBe(SYSTEM_PROMPT);
+  });
+});
+
+describe("ETH on 15-minute candles, time-boxed", () => {
+  const QUARTER = 15 * 60 * 1000;
+  const ETH_START = "2026-01-10T08:05:00.000Z";
+
+  beforeEach(async () => {
+    await setTime(ETH_START);
+    market.quote = { bid: "3000.00", ask: "3000.10" };
+  });
+
+  it("trades ETHUSDT on 15-minute candles and records ETH in the ledger", async () => {
+    const exp = await startStrategy("eth-breakout-15m");
+    expect(exp).toMatchObject({ symbol: "ETHUSDT", interval_seconds: 900, auto_end_at: "2026-01-10T10:05:00+00:00" });
+
+    await setTime("2026-01-10T08:17:00.000Z");
+    market.klines1h = makeKlines(Date.parse("2026-01-10T08:00:00.000Z"), 61, true, QUARTER);
+    market.requestedSymbols = [];
+    market.requestedIntervals = [];
+    ai.next = (model) => decision("BUY", model);
+    const result = await runCycle(deps, "cron");
+    if (result.outcome !== "finished") throw new Error(result.outcome);
+
+    expect(result.cycle).toMatchObject({ status: "completed", outcome_code: "FILLED", executed_action: "BUY" });
+    // ask 3000.10 * 1.0005
+    expect(result.cycle.fill?.exec_price).toBe("3001.60005000");
+    expect(market.requestedIntervals).toEqual(["15m"]);
+    expect(new Set(market.requestedSymbols)).toEqual(new Set(["ETHUSDT"]));
+    expect(ai.lastInstructions).toContain("ETHUSDT spot market");
+    expect(ai.lastInstructions).toContain("15-minute candle");
+    expect(ai.lastInput?.market).toMatchObject({ symbol: "ETHUSDT", interval: "15m" });
+    expect(Object.keys(ai.lastInput?.market.change_pct ?? {})).toEqual(["15m", "1h", "6h"]);
+    expect(ai.lastInput?.portfolio.eth_qty).toBe("0.00000000");
+    expect(ai.lastInput?.portfolio.btc_qty).toBeUndefined();
+
+    const assets = await db.rows<{ portfolio: string; asset: string }>(
+      "select distinct portfolio, asset from ledger_entries order by portfolio, asset",
+    );
+    expect(assets).toEqual([
+      { portfolio: "benchmark", asset: "ETH" },
+      { portfolio: "benchmark", asset: "USDT" },
+      { portfolio: "strategy", asset: "ETH" },
+      { portfolio: "strategy", asset: "USDT" },
+    ]);
+    await expectLedgerReconciles();
+  });
+
+  it("the three ETH strategies use three different prompts", async () => {
+    const prompts = new Set<string>();
+    for (const key of ["eth-trend-15m", "eth-dip-15m", "eth-breakout-15m"]) {
+      const strategy = getStrategy(key);
+      if (!strategy) throw new Error(key);
+      expect(strategy.systemPrompt).not.toMatch(/BTC|4-hour|\b4h\b|\b24h\b|7d/);
+      prompts.add(strategy.systemPrompt);
+    }
+    expect(prompts.size).toBe(3);
+  });
+
+  it("ends itself after two hours, keeps its result visible and never trades again", async () => {
+    const exp = await startStrategy("eth-trend-15m");
+    market.klines1h = makeKlines(Date.parse("2026-01-10T09:45:00.000Z"), 61, true, QUARTER);
+
+    // 10:02 is still inside the two hours.
+    await setTime("2026-01-10T10:02:00.000Z");
+    const last = await runCycle(deps, "cron");
+    expect(last).toMatchObject({ outcome: "finished", cycle: { status: "completed" } });
+
+    // 10:17 is past 10:05: the scheduler touches it once, and it ends.
+    await setTime("2026-01-10T10:17:00.000Z");
+    expect(await runAllCycles(deps, "cron")).toMatchObject([{ strategyKey: "eth-trend-15m", result: { outcome: "no_experiment" } }]);
+    const [row] = await db.rows<{ status: string; ended_at: Date }>("select status, ended_at from experiments where id = $1", [exp.id]);
+    expect(row?.status).toBe("ended");
+    expect(new Date(row?.ended_at as Date).toISOString()).toBe("2026-01-10T10:05:00.000Z");
+
+    expect(await runAllCycles(deps, "cron")).toEqual([]);
+    expect(await count("cycles")).toBe(1);
+
+    const dashboard = await db.repo.getDashboard(OWNER);
+    expect(dashboard.experiments).toHaveLength(1);
+    expect(dashboard.experiments[0]?.experiment).toMatchObject({ status: "ended", strategy_key: "eth-trend-15m" });
+    expect(dashboard.experiments[0]?.cycles).toHaveLength(1);
+  });
+
+  it("an ETH and a BTC experiment run in the same scheduler call with their own markets", async () => {
+    await setTime(START);
+    market.quote = { bid: "100000.00", ask: "100010.00" };
+    await startStrategy("trend-4h");
+    market.quote = { bid: "3000.00", ask: "3000.10" };
+    await startStrategy("eth-dip-15m");
+
+    await setTime(RUN);
+    market.klines1h = makeKlines(Date.parse("2026-01-10T07:45:00.000Z"), 61, true, QUARTER);
+    market.requestedIntervals = [];
+    market.requestedSymbols = [];
+    const results = await runAllCycles(deps, "cron");
+    expect(results.map((item) => [item.strategyKey, item.result.outcome])).toEqual([
+      ["trend-4h", "finished"],
+      ["eth-dip-15m", "finished"],
+    ]);
+    expect(new Set(market.requestedIntervals)).toEqual(new Set(["4h", "15m"]));
+    expect(new Set(market.requestedSymbols)).toEqual(new Set(["BTCUSDT", "ETHUSDT"]));
+    const symbols = await db.rows<{ symbol: string }>("select distinct symbol from cycles order by symbol");
+    expect(symbols).toEqual([{ symbol: "BTCUSDT" }, { symbol: "ETHUSDT" }]);
   });
 });

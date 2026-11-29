@@ -17,6 +17,7 @@ function dashboard(): ExperimentView {
       started_at: "2026-01-10T07:00:00.000Z",
       paused_at: null,
       ended_at: null,
+      auto_end_at: null,
       interval_seconds: 14400,
       initial_cash_usdt: "1000.00000000",
       trade_notional_usdt: "100.00000000",

@@ -46,7 +46,7 @@ export interface JournalText {
 }
 
 /** What actually happened in a cycle, in plain Georgian. */
-export function describeCycle(cycle: Cycle, nowIso: string): JournalText {
+export function describeCycle(cycle: Cycle, nowIso: string, base = "BTC"): JournalText {
   if (cycle.status === "claimed") {
     const expired = cycle.lease_expires_at !== null && new Date(cycle.lease_expires_at) < new Date(nowIso);
     return expired
@@ -59,12 +59,12 @@ export function describeCycle(cycle: Cycle, nowIso: string): JournalText {
     return {
       tone: "trade",
       badge: cycle.fill.side === "BUY" ? "იყიდა" : "გაიყიდა",
-      happened: `${verb} ${formatBtc(cycle.fill.qty_btc)} BTC, ფასი ${formatAmount(cycle.fill.exec_price)} USDT. მოცულობა ${formatAmount(cycle.fill.gross_usdt)} USDT, საკომისიო ${formatAmount(cycle.fill.fee_usdt, 4)} USDT.`,
+      happened: `${verb} ${formatBtc(cycle.fill.qty_btc)} ${base}, ფასი ${formatAmount(cycle.fill.exec_price)} USDT. მოცულობა ${formatAmount(cycle.fill.gross_usdt)} USDT, საკომისიო ${formatAmount(cycle.fill.fee_usdt, 4)} USDT.`,
     };
   }
 
   const code = cycle.outcome_code ?? "INTERNAL_ERROR";
-  const happened = OUTCOME_TEXT[code] ?? `გარიგება არ ყოფილა (${code}).`;
+  const happened = (OUTCOME_TEXT[code] ?? `გარიგება არ ყოფილა (${code}).`).replaceAll("BTC", base);
   if (cycle.status === "failed") return { tone: "fail", badge: "ჩავარდა", happened };
   if (cycle.status === "skipped") return { tone: "skip", badge: "გამოტოვდა", happened };
   if (code === "HOLD") return { tone: "hold", badge: "მოცდა", happened };

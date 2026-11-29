@@ -42,7 +42,7 @@ export async function POST(request: Request) {
       // The experiment starts at its first valid quote: the same quote funds the
       // strategy portfolio and buys the benchmark's BTC, with identical cost assumptions.
       const config = getNewExperimentConfig(strategy);
-      const quote = await getMarket().fetchQuote();
+      const quote = await getMarket().fetchQuote(strategy.symbol);
       const benchmark = computeBenchmarkEntry(config.initial_cash_usdt, quote, {
         feeBps: config.fee_bps,
         slippageBps: config.slippage_bps,

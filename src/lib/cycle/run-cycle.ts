@@ -6,7 +6,7 @@ import { selectClosedCandles, type Candle } from "@/lib/market/candles";
 import { MarketDataError } from "@/lib/market/errors";
 import { buildMarketSnapshot } from "@/lib/market/snapshot";
 import { sanitizeMessage } from "@/lib/sanitize";
-import { getStrategy, type StrategyPreset } from "@/lib/strategies";
+import { baseAsset, getStrategy, type StrategyPreset } from "@/lib/strategies";
 import { D, QuoteError, planTrade, type Action, type Quote } from "@/lib/trading/math";
 
 /** The claim is a lease. It must outlive the bounded function duration (60 s). */
@@ -35,7 +35,8 @@ function buildDecisionInput(
   candles: readonly Candle[],
   recent: readonly RecentDecision[],
 ): DecisionInput {
-  const market = buildMarketSnapshot(candles, { interval: strategy.klineInterval, changes: strategy.changes });
+  const market = buildMarketSnapshot(candles, { symbol: strategy.symbol, interval: strategy.klineInterval, changes: strategy.changes });
+  const base = baseAsset(strategy.symbol).toLowerCase();
   const lastClose = new D((candles[candles.length - 1] as Candle).close);
   const cash = new D(experiment.cash_usdt);
   const btcValue = new D(experiment.btc_qty).mul(lastClose);
@@ -45,8 +46,8 @@ function buildDecisionInput(
     market,
     portfolio: {
       cash_usdt: cash.toFixed(2),
-      btc_qty: experiment.btc_qty,
-      btc_value_usdt_at_last_close: btcValue.toFixed(2),
+      [`${base}_qty`]: experiment.btc_qty,
+      [`${base}_value_usdt_at_last_close`]: btcValue.toFixed(2),
       equity_usdt_at_last_close: equity.toFixed(2),
       exposure_pct: equity.gt(0) ? btcValue.div(equity).mul(100).toFixed(1) : "0.0",
       trade_step_usdt: new D(experiment.trade_notional_usdt).toFixed(2),
@@ -88,7 +89,7 @@ export async function runCycle(deps: CycleDeps, experimentId: string, trigger: "
   /** Valuation only: a failed cycle still gets an equity sample when a quote is available. */
   const quoteForValuation = async (): Promise<Quote | null> => {
     try {
-      return await deps.market.fetchQuote();
+      return await deps.market.fetchQuote(experiment.symbol);
     } catch {
       return null;
     }
@@ -96,7 +97,12 @@ export async function runCycle(deps: CycleDeps, experimentId: string, trigger: "
 
   try {
     const strategy = getStrategy(experiment.strategy_key);
-    if (!strategy || experiment.prompt_version !== strategy.promptVersion || experiment.interval_seconds !== strategy.intervalSeconds) {
+    if (
+      !strategy ||
+      experiment.prompt_version !== strategy.promptVersion ||
+      experiment.interval_seconds !== strategy.intervalSeconds ||
+      experiment.symbol !== strategy.symbol
+    ) {
       return await finalize({
         status: "failed",
         outcome_code: "PROMPT_VERSION_MISMATCH",
@@ -108,7 +114,7 @@ export async function runCycle(deps: CycleDeps, experimentId: string, trigger: "
     let action: Action | null = claim.reclaimed ? cycle.ai_action : null;
 
     if (action === null) {
-      const raw = await deps.market.fetchKlines(strategy.klineInterval);
+      const raw = await deps.market.fetchKlines(strategy.klineInterval, experiment.symbol);
       const candles = selectClosedCandles(
         raw,
         deps.now().getTime(),
@@ -134,7 +140,7 @@ export async function runCycle(deps: CycleDeps, experimentId: string, trigger: "
     }
 
     // Fresh, uncached quote AFTER the decision. It prices the fill and values both portfolios.
-    const quote = await deps.market.fetchQuote();
+    const quote = await deps.market.fetchQuote(experiment.symbol);
     const plan = planTrade(
       action,
       { cashUsdt: experiment.cash_usdt, btcQty: experiment.btc_qty },
