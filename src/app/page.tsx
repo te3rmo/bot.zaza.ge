@@ -1,19 +1,22 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
+import { CandleChart } from "@/components/CandleChart";
 import { ConnectivityCheck } from "@/components/ConnectivityCheck";
 import { Controls, LogoutButton, StartButton } from "@/components/Controls";
 import { EquityChart } from "@/components/EquityChart";
 import { Journal } from "@/components/Journal";
 import { getOwnerSession } from "@/lib/auth/session";
+import { buildCandleRows, type CandleRow } from "@/lib/chart";
 import { ConfigError, getAiPricing, getNewExperimentConfig, isAuthConfigured, type AiPricing } from "@/lib/config";
 import type { Dashboard, ExperimentView } from "@/lib/db/repo";
 import { formatAmount, formatBtc, formatPercent, formatSigned, trend } from "@/lib/format";
 import { ELIGIBILITY_TEXT } from "@/lib/labels";
+import { parseCandles } from "@/lib/market/candles";
 import { MarketDataError } from "@/lib/market/errors";
 import { computeMetrics, type DashboardMetrics } from "@/lib/metrics";
 import { sanitizeMessage } from "@/lib/sanitize";
 import { getMarket, getRepo } from "@/lib/server/container";
-import { baseAsset, STRATEGIES, strategyLabel } from "@/lib/strategies";
+import { baseAsset, getStrategy, STRATEGIES, strategyLabel } from "@/lib/strategies";
 import { formatTbilisi, nextScheduledRun } from "@/lib/time";
 import { D, type Quote } from "@/lib/trading/math";
 
@@ -161,7 +164,11 @@ function Detail({
   now,
   nowIso,
   liveError,
+  candleRows,
+  candleError,
 }: {
+  candleRows: CandleRow[] | null;
+  candleError: string | null;
   view: ExperimentView;
   metrics: DashboardMetrics;
   pricing: AiPricing;
@@ -263,6 +270,15 @@ function Detail({
           </div>
           <div className="sub">ბოლო გაშვება: {totals.last_cycle_at ? formatTbilisi(totals.last_cycle_at, true) : "ჯერ არ ყოფილა"}</div>
         </div>
+      </div>
+
+      <div className="panel">
+        <h2>{base}-ის სანთლები და გადაწყვეტილებები</h2>
+        {candleRows ? (
+          <CandleChart rows={candleRows} base={base} startedAt={experiment.started_at} />
+        ) : (
+          <p className="muted">სანთლების გრაფიკი ახლა მიუწვდომელია{candleError ? ` (${candleError})` : ""}. დანარჩენი მონაცემები ბაზიდანაა და სწორია.</p>
+        )}
       </div>
 
       <div className="panel">
@@ -401,6 +417,26 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
   const requestedId = Array.isArray(requested) ? requested[0] : requested;
   const selected = rows.find((row) => row.view.experiment.id === requestedId) ?? rows[0] ?? null;
 
+  // Candles for the selected experiment's chart. Display only; a failure here never
+  // affects the numbers above, which all come from the database.
+  let candleRows: CandleRow[] | null = null;
+  let candleError: string | null = null;
+  if (selected) {
+    const { experiment, cycles, snapshots } = selected.view;
+    const strategy = getStrategy(experiment.strategy_key);
+    const intervalMs = experiment.interval_seconds * 1000;
+    if (strategy) {
+      try {
+        // A finished experiment is drawn around its own period, not around "now".
+        const endTime = experiment.ended_at ? new Date(experiment.ended_at).getTime() + 2 * intervalMs : undefined;
+        const raw = await getMarket(4_000).fetchKlines(strategy.klineInterval, experiment.symbol, endTime);
+        candleRows = buildCandleRows(parseCandles(raw, intervalMs), cycles, snapshots, intervalMs);
+      } catch (error) {
+        candleError = error instanceof MarketDataError ? error.code : "MARKET_ERROR";
+      }
+    }
+  }
+
   return (
     <>
       <Header />
@@ -409,7 +445,16 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
         <p className="muted small" style={{ margin: "-8px 0 16px" }}>ერთი გადაწყვეტილების გარეშე დასრულებული ექსპერიმენტები: {data.ended_count} (ინახება ბაზაში, აქ არ ჩანს).</p>
       ) : null}
       {selected ? (
-        <Detail view={selected.view} metrics={selected.metrics} pricing={pricing} now={new Date(data.now)} nowIso={data.now} liveError={liveError} />
+        <Detail
+          view={selected.view}
+          metrics={selected.metrics}
+          pricing={pricing}
+          now={new Date(data.now)}
+          nowIso={data.now}
+          liveError={liveError}
+          candleRows={candleRows}
+          candleError={candleError}
+        />
       ) : null}
       <div className="panel">
         <ConnectivityCheck />

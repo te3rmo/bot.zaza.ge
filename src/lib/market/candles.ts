@@ -57,6 +57,21 @@ function parseCandle(row: unknown, index: number, intervalMs: number): Candle {
 }
 
 /**
+ * Validates a raw kline payload and returns every candle in it, including a still-open
+ * last one. For display only: trading decisions use selectClosedCandles below.
+ */
+export function parseCandles(raw: unknown, intervalMs: number): Candle[] {
+  if (!Array.isArray(raw) || raw.length === 0) throw invalid("Kline response is not a non-empty array");
+  const all = raw.map((row, index) => parseCandle(row, index, intervalMs));
+  for (let i = 1; i < all.length; i += 1) {
+    if ((all[i] as Candle).openTime !== (all[i - 1] as Candle).openTime + intervalMs) {
+      throw invalid(`Candle ${i}: gap or disorder in the candle sequence`);
+    }
+  }
+  return all;
+}
+
+/**
  * Validates a raw Binance kline payload and returns exactly the latest 60 COMPLETED
  * candles of the given length (four hours by default). The still-open candle is dropped by comparing its close time
  * with `nowMs`. The newest completed candle must be the claimed interval, otherwise

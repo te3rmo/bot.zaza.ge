@@ -7,7 +7,7 @@ export const DEFAULT_SYMBOL = "BTCUSDT";
 
 export interface MarketClient {
   /** Raw kline rows (unvalidated) at the given candle length (default 4h, BTCUSDT). */
-  fetchKlines(interval?: "4h" | "1h" | "15m", symbol?: string): Promise<unknown>;
+  fetchKlines(interval?: "4h" | "1h" | "15m", symbol?: string, endTimeMs?: number): Promise<unknown>;
   /** A fresh, uncached best bid/ask (default BTCUSDT). */
   fetchQuote(symbol?: string): Promise<Quote>;
   /** Exchange server time in ms; used by the connectivity check. */
@@ -83,8 +83,10 @@ export function createBinanceClient(options: BinanceClientOptions): MarketClient
   }
 
   return {
-    fetchKlines(interval = "4h", symbol = DEFAULT_SYMBOL) {
-      return getJson(`/api/v3/klines?symbol=${symbol}&interval=${interval}&limit=${KLINE_REQUEST_LIMIT}`);
+    fetchKlines(interval = "4h", symbol = DEFAULT_SYMBOL, endTimeMs) {
+      // endTimeMs is only used to draw the chart of a finished experiment; decisions never pass it.
+      const end = endTimeMs === undefined ? "" : `&endTime=${Math.floor(endTimeMs)}`;
+      return getJson(`/api/v3/klines?symbol=${symbol}&interval=${interval}&limit=${KLINE_REQUEST_LIMIT}${end}`);
     },
 
     async fetchQuote(symbol = DEFAULT_SYMBOL) {
