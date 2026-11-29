@@ -67,6 +67,23 @@ describe("computeMetrics", () => {
     expect(metrics.tradeCount).toBe(2);
   });
 
+  it("reports the profit or loss as if the open position were sold for real money", () => {
+    const metrics = computeMetrics(dashboard(), { bid: "110000.00", ask: "110010.00", at: "2026-01-11T08:03:00.000Z" }, pricing);
+    // Sell 0.002 BTC at 110000 * 0.9995 = 109945 -> 219.89 gross, fee 0.21989 -> 219.67011
+    expect(metrics.cashOut.valueUsdt).toBe("1019.67011000");
+    expect(metrics.cashOut.pnlUsdt).toBe("19.67011000");
+    // mark-to-market 1020 minus cash-out value
+    expect(metrics.cashOut.exitCostUsdt).toBe("0.32989000");
+    // AI cost 0.0205 USD at 1 USD = 1 USDT
+    expect(metrics.cashOut.pnlAfterAiCostUsdt).toBe("19.64961000");
+
+    const flat = dashboard();
+    flat.experiment.cash_usdt = "997.50000000";
+    flat.experiment.btc_qty = "0.00000000";
+    const loss = computeMetrics(flat, null, { ...pricing, outputUsdPer1M: undefined });
+    expect(loss.cashOut).toEqual({ valueUsdt: "997.50000000", pnlUsdt: "-2.50000000", exitCostUsdt: "0.00000000", pnlAfterAiCostUsdt: null });
+  });
+
   it("falls back to the last sampled valuation when no live quote is available", () => {
     const metrics = computeMetrics(dashboard(), null, pricing);
     expect(metrics.valuation).toEqual({ bid: "95000.00000000", at: "2026-01-10T16:02:00.000Z", source: "sampled" });

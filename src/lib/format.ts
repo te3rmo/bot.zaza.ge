@@ -26,6 +26,13 @@ export function formatPercent(fraction: string | null | undefined, signed = true
   return `${signed && percent.gt(0) ? "+" : ""}${text}%`;
 }
 
+/** Signed money amount: "+12.34" / "-0.50" / "0.00". */
+export function formatSigned(value: string | null | undefined, decimals = 2): string {
+  if (value === null || value === undefined) return "უცნობია";
+  const amount = new D(new D(value).toFixed(decimals));
+  return `${amount.gt(0) ? "+" : ""}${formatAmount(amount.toFixed(decimals), decimals)}`;
+}
+
 export function trend(fraction: string | null | undefined): "up" | "down" | "flat" {
   if (fraction === null || fraction === undefined) return "flat";
   const value = new D(fraction);

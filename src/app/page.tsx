@@ -7,7 +7,7 @@ import { Journal } from "@/components/Journal";
 import { getOwnerSession } from "@/lib/auth/session";
 import { ConfigError, getAiPricing, getNewExperimentConfig, isAuthConfigured, type AiPricing } from "@/lib/config";
 import type { Dashboard, ExperimentView } from "@/lib/db/repo";
-import { formatAmount, formatBtc, formatPercent, trend } from "@/lib/format";
+import { formatAmount, formatBtc, formatPercent, formatSigned, trend } from "@/lib/format";
 import { ELIGIBILITY_TEXT } from "@/lib/labels";
 import { MarketDataError } from "@/lib/market/errors";
 import { computeMetrics, type DashboardMetrics } from "@/lib/metrics";
@@ -89,7 +89,7 @@ function Comparison({
             <thead>
               <tr>
                 <th>სტრატეგია</th>
-                <th className="right">კაპიტალი</th>
+                <th className="right">მოგება / ზარალი (USDT)</th>
                 <th className="right">უკუგება</th>
                 <th className="right">ყიდვა და შენახვა</th>
                 <th className="right">სხვაობა</th>
@@ -106,7 +106,7 @@ function Comparison({
                     </Link>{" "}
                     <StatusBadge status={view.experiment.status} />
                   </td>
-                  <td className="right">{formatAmount(metrics.strategy.equityUsdt)}</td>
+                  <td className={`right ${trend(metrics.cashOut.pnlUsdt)}`}>{formatSigned(metrics.cashOut.pnlUsdt)}</td>
                   <td className={`right ${trend(metrics.strategy.netReturn)}`}>{formatPercent(metrics.strategy.netReturn)}</td>
                   <td className={`right ${trend(metrics.benchmark.netReturn)}`}>{formatPercent(metrics.benchmark.netReturn)}</td>
                   <td className={`right ${trend(edge(metrics))}`}>{formatPercent(edge(metrics))}</td>
@@ -121,6 +121,7 @@ function Comparison({
         <p>აქ ჯერ არც ერთი გაშვებული ექსპერიმენტი, გადაწყვეტილება ან გარიგება არ არსებობს.</p>
       )}
       <p className="muted small" style={{ marginTop: 10 }}>
+        „მოგება / ზარალი“ არის თანხა, რომელსაც მოიგებდი ან წააგებდი, ეს რეალური ფული რომ ყოფილიყო და დარჩენილი პოზიციაც ახლავე გაგეყიდა (გაყიდვის ხარჯის ჩათვლით, AI-ის ხარჯის გარეშე).
         თითო სტრატეგიას თავისი 1 000 ვირტუალური USDT და თავისი „ყიდვა და შენახვა“ პორტფელი აქვს, რომელიც მისი დაწყების მომენტის ფასით იყიდა იმავე მონეტას (BTC ან ETH).
         ამიტომ სტრატეგიები ერთმანეთს „სხვაობით“ შეადარე (სტრატეგიის უკუგებას გამოკლებული მისივე „ყიდვა და შენახვა“) და არა კაპიტალით:
         სხვადასხვა დროს დაწყებულებს სხვადასხვა საწყისი ფასი აქვთ.
@@ -194,6 +195,37 @@ function Detail({
           runEligible={eligibility.eligible}
           runHint={`${ELIGIBILITY_TEXT[eligibility.reason]} ბოლო ${candleLabel} სანთელი დაიხურა ${formatTbilisi(eligibility.interval_close_at, true)}-ზე, დამუშავება შესაძლებელია ${formatTbilisi(eligibility.deadline_at, true)}-მდე.`}
         />
+      </div>
+
+      <div className="panel">
+        <h2>{ended ? "საბოლოო შედეგი" : "შედეგი ამ მომენტში"}</h2>
+        <p style={{ fontSize: 18 }}>
+          რეალური ფული რომ ყოფილიყო, {formatAmount(experiment.initial_cash_usdt)} USDT-დან{" "}
+          {ended ? "" : "ახლა რომ გაჩერებულიყავი, "}
+          <strong className={trend(metrics.cashOut.pnlUsdt)}>
+            {new D(metrics.cashOut.pnlUsdt).gt(0) ? "მოიგებდი" : new D(metrics.cashOut.pnlUsdt).lt(0) ? "წააგებდი" : "არც მოიგებდი და არც წააგებდი:"}{" "}
+            {formatAmount(new D(metrics.cashOut.pnlUsdt).abs().toFixed(8))} USDT
+          </strong>
+          . ხელში დაგრჩებოდა {formatAmount(metrics.cashOut.valueUsdt)} USDT.
+        </p>
+        <ul className="plain muted small">
+          <li>
+            AI-ის ხარჯის გამოკლებით:{" "}
+            {metrics.cashOut.pnlAfterAiCostUsdt === null
+              ? "უცნობია (მოდელის ფასები მითითებული არ არის)"
+              : `${formatSigned(metrics.cashOut.pnlAfterAiCostUsdt)} USDT (AI დაჯდა ${formatAmount(metrics.ai.costUsdt, 4)} USDT)`}
+            .
+          </li>
+          <li>
+            {new D(metrics.strategy.btcQty).gt(0)
+              ? `ჩათვლილია, რომ დარჩენილ ${formatBtc(metrics.strategy.btcQty)} ${base}-ს ${ended ? "ბოლო შენახული" : "ახლანდელი"} bid ფასით გაყიდდი; გაყიდვა დაჯდებოდა ${formatAmount(metrics.cashOut.exitCostUsdt, 4)} USDT (slippage და საკომისიო).`
+              : `ღია პოზიცია არ არის, მთელი თანხა USDT-შია.`}
+          </li>
+          <li>
+            იმავე პერიოდში {base}-ის უბრალოდ ყიდვა და შენახვა მოგცემდა {formatSigned(new D(metrics.benchmark.equityUsdt).minus(experiment.initial_cash_usdt).toFixed(8))} USDT-ს (გაყიდვის ხარჯის გარეშე).
+          </li>
+          <li>ეს სიმულაციაა: რეალურ ბირჟაზე ფასი, საკომისიო და შესრულება განსხვავებული იქნებოდა, ამიტომ ციფრი მიახლოებითია.</li>
+        </ul>
       </div>
 
       <div className="grid">

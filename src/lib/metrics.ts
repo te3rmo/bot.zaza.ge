@@ -1,5 +1,5 @@
 import type { ExperimentView } from "@/lib/db/repo";
-import { D, equityAtBid, fractionReturn, maxDrawdown, type Quote } from "@/lib/trading/math";
+import { D, equityAtBid, fractionReturn, maxDrawdown, sellExecPrice, type Quote } from "@/lib/trading/math";
 
 export interface PricingInput {
   inputUsdPer1M: string | undefined;
@@ -35,6 +35,20 @@ export interface DashboardMetrics {
   };
   /** Strategy return after subtracting the estimated AI cost; null when the cost is unknown. */
   netReturnAfterAiCost: string | null;
+  /**
+   * "If this had been real money": profit or loss in USDT after also selling whatever
+   * position is still open, at the bid with the experiment's own slippage and fee.
+   */
+  cashOut: {
+    /** What the portfolio would be worth fully in USDT. */
+    valueUsdt: string;
+    /** valueUsdt minus the initial cash. Negative = loss. */
+    pnlUsdt: string;
+    /** Cost of selling the open position (slippage + fee); 0 when nothing is held. */
+    exitCostUsdt: string;
+    /** pnlUsdt minus the estimated AI cost; null when that cost is unknown. */
+    pnlAfterAiCostUsdt: string | null;
+  };
 }
 
 const MILLION = new D(1_000_000);
@@ -87,8 +101,21 @@ export function computeMetrics(
   const costUsd = estimateAiCostUsd(usage, pricing);
   const costUsdt = costUsd === null ? null : new D(costUsd).mul(pricing.usdToUsdt);
 
+  // Selling the open position: bid minus slippage, then the fee, exactly like a SELL fill.
+  const qty = new D(experiment.btc_qty);
+  const exitGross = qty.mul(sellExecPrice(new D(valuation.bid), new D(experiment.slippage_bps)));
+  const exitFee = exitGross.mul(new D(experiment.fee_bps)).div(10_000);
+  const cashOutValue = new D(experiment.cash_usdt).plus(exitGross).minus(exitFee);
+  const pnl = cashOutValue.minus(initial);
+
   return {
     valuation,
+    cashOut: {
+      valueUsdt: cashOutValue.toFixed(8),
+      pnlUsdt: pnl.toFixed(8),
+      exitCostUsdt: strategyEquity.minus(cashOutValue).toFixed(8),
+      pnlAfterAiCostUsdt: costUsdt === null ? null : pnl.minus(costUsdt).toFixed(8),
+    },
     strategy: {
       equityUsdt: strategyEquity.toFixed(8),
       netReturn: fractionReturn(strategyEquity, initial).toFixed(6),
