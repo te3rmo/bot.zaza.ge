@@ -1,11 +1,12 @@
 import type { DecisionClient } from "@/lib/ai/openai";
-import { PROMPT_VERSION, type DecisionInput } from "@/lib/ai/prompt";
+import type { DecisionInput } from "@/lib/ai/prompt";
 import type { ClaimResult, Cycle, Experiment, FinalizePayload, RecentDecision, Repo } from "@/lib/db/repo";
 import type { MarketClient } from "@/lib/market/binance";
 import { selectClosedCandles, type Candle } from "@/lib/market/candles";
 import { MarketDataError } from "@/lib/market/errors";
 import { buildMarketSnapshot } from "@/lib/market/snapshot";
 import { sanitizeMessage } from "@/lib/sanitize";
+import { getStrategy, type StrategyPreset } from "@/lib/strategies";
 import { D, QuoteError, planTrade, type Action, type Quote } from "@/lib/trading/math";
 
 /** The claim is a lease. It must outlive the bounded function duration (60 s). */
@@ -30,10 +31,11 @@ export type CycleRunResult =
 function buildDecisionInput(
   nowIso: string,
   experiment: Experiment,
+  strategy: StrategyPreset,
   candles: readonly Candle[],
   recent: readonly RecentDecision[],
 ): DecisionInput {
-  const market = buildMarketSnapshot(candles);
+  const market = buildMarketSnapshot(candles, { interval: strategy.klineInterval, changes: strategy.changes });
   const lastClose = new D((candles[candles.length - 1] as Candle).close);
   const cash = new D(experiment.cash_usdt);
   const btcValue = new D(experiment.btc_qty).mul(lastClose);
@@ -61,15 +63,15 @@ function buildDecisionInput(
 }
 
 /**
- * Runs one decision cycle. Scheduled and manual invocations both go through this
- * function, so they share the same claim, freshness and execution rules.
+ * Runs one decision cycle for one experiment. Scheduled and manual invocations both
+ * go through this function, so they share the same claim, freshness and execution rules.
  *
  * Failure policy: any upstream problem ends the cycle as `failed` with NO trade.
  * Nothing is ever back-filled, and fixtures are never substituted for live data.
  */
-export async function runCycle(deps: CycleDeps, trigger: "cron" | "manual"): Promise<CycleRunResult> {
+export async function runCycle(deps: CycleDeps, experimentId: string, trigger: "cron" | "manual"): Promise<CycleRunResult> {
   const { repo, ownerId } = deps;
-  const claim = await repo.claimCycle(ownerId, trigger, LEASE_SECONDS, MAX_ATTEMPTS);
+  const claim = await repo.claimCycle(ownerId, experimentId, trigger, LEASE_SECONDS, MAX_ATTEMPTS);
 
   if (claim.outcome === "in_progress" || claim.outcome === "already_done") {
     return { outcome: claim.outcome, cycle: claim.cycle };
@@ -93,11 +95,12 @@ export async function runCycle(deps: CycleDeps, trigger: "cron" | "manual"): Pro
   };
 
   try {
-    if (experiment.prompt_version !== PROMPT_VERSION) {
+    const strategy = getStrategy(experiment.strategy_key);
+    if (!strategy || experiment.prompt_version !== strategy.promptVersion || experiment.interval_seconds !== strategy.intervalSeconds) {
       return await finalize({
         status: "failed",
         outcome_code: "PROMPT_VERSION_MISMATCH",
-        error_message: `Experiment was started with prompt ${experiment.prompt_version} but the deployed code has ${PROMPT_VERSION}.`,
+        error_message: `Experiment was started with strategy ${experiment.strategy_key} / prompt ${experiment.prompt_version}, which the deployed code no longer has in that form.`,
       });
     }
 
@@ -105,12 +108,17 @@ export async function runCycle(deps: CycleDeps, trigger: "cron" | "manual"): Pro
     let action: Action | null = claim.reclaimed ? cycle.ai_action : null;
 
     if (action === null) {
-      const raw = await deps.market.fetchKlines();
-      const candles = selectClosedCandles(raw, deps.now().getTime(), new Date(cycle.interval_open_at).getTime());
-      const input = buildDecisionInput(deps.now().toISOString(), experiment, candles, claim.recent_decisions);
+      const raw = await deps.market.fetchKlines(strategy.klineInterval);
+      const candles = selectClosedCandles(
+        raw,
+        deps.now().getTime(),
+        new Date(cycle.interval_open_at).getTime(),
+        strategy.intervalSeconds * 1000,
+      );
+      const input = buildDecisionInput(deps.now().toISOString(), experiment, strategy, candles, claim.recent_decisions);
 
-      const ai = await deps.ai.decide(experiment.model, input);
-      const recorded = await repo.recordAiResult(cycle.id, leaseToken, PROMPT_VERSION, input, ai);
+      const ai = await deps.ai.decide(experiment.model, strategy.systemPrompt, input);
+      const recorded = await repo.recordAiResult(cycle.id, leaseToken, strategy.promptVersion, input, ai);
       if (!recorded.ok) return { outcome: "lease_lost" };
 
       if (!ai.ok) {
@@ -176,4 +184,33 @@ export async function runCycle(deps: CycleDeps, trigger: "cron" | "manual"): Pro
     }).catch(() => undefined);
     throw error;
   }
+}
+
+export interface ExperimentRunResult {
+  experimentId: string;
+  strategyKey: string;
+  result: CycleRunResult | { outcome: "error"; message: string };
+}
+
+/**
+ * Scheduler entry: runs a cycle for every running experiment, in parallel. Each
+ * experiment claims its own latest interval, so a 4-hour experiment simply reports
+ * "window_closed" or "already_done" on the hours when none of its candles has closed.
+ * One experiment failing never blocks the others.
+ */
+export async function runAllCycles(deps: CycleDeps, trigger: "cron" | "manual"): Promise<ExperimentRunResult[]> {
+  const running = await deps.repo.listRunning(deps.ownerId);
+  return Promise.all(
+    running.map(async (experiment): Promise<ExperimentRunResult> => {
+      try {
+        return { experimentId: experiment.id, strategyKey: experiment.strategy_key, result: await runCycle(deps, experiment.id, trigger) };
+      } catch (error) {
+        return {
+          experimentId: experiment.id,
+          strategyKey: experiment.strategy_key,
+          result: { outcome: "error", message: sanitizeMessage(error) },
+        };
+      }
+    }),
+  );
 }

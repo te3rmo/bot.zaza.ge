@@ -1,4 +1,4 @@
-import type { DashboardWithExperiment } from "@/lib/db/repo";
+import type { ExperimentView } from "@/lib/db/repo";
 import { D, equityAtBid, fractionReturn, maxDrawdown, type Quote } from "@/lib/trading/math";
 
 export interface PricingInput {
@@ -65,7 +65,7 @@ export function estimateAiCostUsd(
  * for either portfolio.
  */
 export function computeMetrics(
-  data: DashboardWithExperiment,
+  data: ExperimentView,
   liveQuote: Quote | null,
   pricing: PricingInput,
 ): DashboardMetrics {

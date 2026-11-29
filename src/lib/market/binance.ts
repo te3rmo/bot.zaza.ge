@@ -4,11 +4,10 @@ import { KLINE_REQUEST_LIMIT } from "./candles";
 import { MarketDataError } from "./errors";
 
 export const SYMBOL = "BTCUSDT";
-export const KLINE_INTERVAL = "4h";
 
 export interface MarketClient {
-  /** Raw kline rows (unvalidated) for BTCUSDT 4h. */
-  fetchKlines(): Promise<unknown>;
+  /** Raw kline rows (unvalidated) for BTCUSDT at the given candle length. */
+  fetchKlines(interval?: "4h" | "1h"): Promise<unknown>;
   /** A fresh, uncached best bid/ask. */
   fetchQuote(): Promise<Quote>;
   /** Exchange server time in ms; used by the connectivity check. */
@@ -84,8 +83,8 @@ export function createBinanceClient(options: BinanceClientOptions): MarketClient
   }
 
   return {
-    fetchKlines() {
-      return getJson(`/api/v3/klines?symbol=${SYMBOL}&interval=${KLINE_INTERVAL}&limit=${KLINE_REQUEST_LIMIT}`);
+    fetchKlines(interval = "4h") {
+      return getJson(`/api/v3/klines?symbol=${SYMBOL}&interval=${interval}&limit=${KLINE_REQUEST_LIMIT}`);
     },
 
     async fetchQuote() {

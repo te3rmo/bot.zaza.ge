@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { PROMPT_VERSION } from "@/lib/ai/prompt";
-import { runCycle, LEASE_SECONDS, MAX_ATTEMPTS, type CycleDeps } from "@/lib/cycle/run-cycle";
+import { DIP_4H_PROMPT, PROMPT_VERSION, SYSTEM_PROMPT, TREND_1H_PROMPT } from "@/lib/ai/prompt";
+import { runAllCycles, runCycle as runCycleFor, LEASE_SECONDS, MAX_ATTEMPTS, type CycleDeps } from "@/lib/cycle/run-cycle";
 import type { ExperimentConfig } from "@/lib/db/repo";
 import { MarketDataError } from "@/lib/market/errors";
+import { getStrategy } from "@/lib/strategies";
 import { INTERVAL_MS } from "@/lib/time";
 import { D, computeBenchmarkEntry, planTrade } from "@/lib/trading/math";
 import { aiFailure, createFakeAi, decision, type FakeAi } from "./fixtures/ai";
@@ -18,6 +19,8 @@ const RUN = "2026-01-10T08:02:00.000Z";
 const OPEN_MS = Date.parse(CLOSE) - INTERVAL_MS;
 
 const config: ExperimentConfig = {
+  strategy_key: "trend-4h",
+  interval_seconds: 14400,
   initial_cash_usdt: "1000",
   trade_notional_usdt: "100",
   min_trade_usdt: "5",
@@ -34,6 +37,13 @@ let clock: Date;
 let market: FakeMarket;
 let ai: FakeAi;
 let deps: CycleDeps;
+/** Id of the experiment created by the last startExperiment() call. */
+let expId = "00000000-0000-4000-8000-000000000000";
+
+/** Runs a cycle for the current experiment (the common case in these tests). */
+function runCycle(d: CycleDeps, trigger: "cron" | "manual") {
+  return runCycleFor(d, expId, trigger);
+}
 
 async function setTime(iso: string) {
   clock = new Date(iso);
@@ -44,15 +54,31 @@ async function advance(seconds: number) {
   await setTime(new Date(clock.getTime() + seconds * 1000).toISOString());
 }
 
-async function startExperiment(owner = OWNER) {
+async function startExperiment(owner = OWNER, overrides: Partial<ExperimentConfig> = {}) {
   const quote = await market.fetchQuote();
   const benchmark = computeBenchmarkEntry(config.initial_cash_usdt, quote, { feeBps: config.fee_bps, slippageBps: config.slippage_bps });
-  return db.repo.startExperiment(owner, config, quote, benchmark);
+  const result = await db.repo.startExperiment(owner, { ...config, ...overrides }, quote, benchmark);
+  if (result.ok) expId = result.experiment.id;
+  return result;
+}
+
+async function startStrategy(key: string) {
+  const strategy = getStrategy(key);
+  if (!strategy) throw new Error(`unknown strategy ${key}`);
+  const result = await startExperiment(OWNER, {
+    strategy_key: strategy.key,
+    interval_seconds: strategy.intervalSeconds,
+    grace_seconds: strategy.graceSeconds,
+    prompt_version: strategy.promptVersion,
+  });
+  if (!result.ok) throw new Error(result.reason);
+  return result.experiment;
 }
 
 async function balances() {
   const [row] = await db.rows<{ cash_usdt: string; btc_qty: string; status: string }>(
-    "select cash_usdt::text, btc_qty::text, status from experiments",
+    "select cash_usdt::text, btc_qty::text, status from experiments where id = $1",
+    [expId],
   );
   if (!row) throw new Error("no experiment");
   return row;
@@ -71,8 +97,17 @@ async function expectLedgerReconciles() {
     from experiments e
     left join ledger_entries l on l.experiment_id = e.id and l.portfolio = 'strategy'
     group by e.id`);
-  expect(new D(row?.cash_diff ?? "1").isZero()).toBe(true);
-  expect(new D(row?.btc_diff ?? "1").isZero()).toBe(true);
+  const rows = await db.rows<{ cash_diff: string; btc_diff: string }>(`
+    select (e.cash_usdt - coalesce(sum(l.amount) filter (where l.asset = 'USDT'), 0))::text as cash_diff,
+           (e.btc_qty - coalesce(sum(l.amount) filter (where l.asset = 'BTC'), 0))::text as btc_diff
+    from experiments e
+    left join ledger_entries l on l.experiment_id = e.id and l.portfolio = 'strategy'
+    group by e.id`);
+  expect(row).toBeDefined();
+  for (const item of rows) {
+    expect(new D(item.cash_diff).isZero()).toBe(true);
+    expect(new D(item.btc_diff).isZero()).toBe(true);
+  }
 }
 
 beforeEach(async () => {
@@ -90,7 +125,9 @@ afterEach(async () => {
 describe("fresh installation", () => {
   it("reports an honest empty state", async () => {
     const dashboard = await db.repo.getDashboard(OWNER);
-    expect(dashboard.experiment).toBeNull();
+    expect(dashboard.experiments).toEqual([]);
+    expect(dashboard.ended_count).toBe(0);
+    expect(await runAllCycles(deps, "cron")).toEqual([]);
     expect(await runCycle(deps, "cron")).toEqual({ outcome: "no_experiment" });
     expect(await count("cycles")).toBe(0);
   });
@@ -111,6 +148,7 @@ describe("experiment start and benchmark", () => {
     const snapshots = await db.rows<{ strategy: string; benchmark: string; bid: string }>(
       "select strategy_equity_usdt::text as strategy, benchmark_equity_usdt::text as benchmark, bid::text from equity_snapshots",
     );
+    expect(exp.strategy_key).toBe("trend-4h");
     expect(snapshots).toHaveLength(1);
     expect(snapshots[0]?.strategy).toBe("1000.00000000");
     // same bid, same timestamp; the benchmark already carries its entry costs
@@ -118,7 +156,7 @@ describe("experiment start and benchmark", () => {
     await expectLedgerReconciles();
   });
 
-  it("allows only one live experiment and rejects a stale start quote", async () => {
+  it("allows only one live experiment per strategy and rejects a stale start quote", async () => {
     expect((await startExperiment()).ok).toBe(true);
     expect(await startExperiment()).toEqual({ ok: false, reason: "already_active" });
 
@@ -241,12 +279,12 @@ describe("one cycle", () => {
   });
 
   it("lease recovery: an expired claim is taken over and the superseded worker is discarded", async () => {
-    const stale = await db.repo.claimCycle(OWNER, "cron", LEASE_SECONDS, MAX_ATTEMPTS);
+    const stale = await db.repo.claimCycle(OWNER, expId, "cron", LEASE_SECONDS, MAX_ATTEMPTS);
     if (stale.outcome !== "claimed") throw new Error(stale.outcome);
 
     // Still leased: nobody else may take it.
     await advance(LEASE_SECONDS - 1);
-    expect((await db.repo.claimCycle(OWNER, "manual", LEASE_SECONDS, MAX_ATTEMPTS)).outcome).toBe("in_progress");
+    expect((await db.repo.claimCycle(OWNER, expId, "manual", LEASE_SECONDS, MAX_ATTEMPTS)).outcome).toBe("in_progress");
 
     // Lease expired (worker crashed): a new invocation recovers the same cycle.
     await advance(2);
@@ -287,11 +325,11 @@ describe("one cycle", () => {
 
   it("stops recovering after the maximum number of attempts", async () => {
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
-      const claim = await db.repo.claimCycle(OWNER, "cron", 30, MAX_ATTEMPTS);
+      const claim = await db.repo.claimCycle(OWNER, expId, "cron", 30, MAX_ATTEMPTS);
       expect(claim.outcome).toBe("claimed");
       await advance(31);
     }
-    const exhausted = await db.repo.claimCycle(OWNER, "cron", 30, MAX_ATTEMPTS);
+    const exhausted = await db.repo.claimCycle(OWNER, expId, "cron", 30, MAX_ATTEMPTS);
     if (exhausted.outcome !== "already_done") throw new Error(exhausted.outcome);
     expect(exhausted.cycle.status).toBe("failed");
     expect(exhausted.cycle.outcome_code).toBe("LEASE_EXPIRED");
@@ -301,7 +339,7 @@ describe("one cycle", () => {
   it("pause during inference blocks the pending fill but keeps the decision", async () => {
     ai.next = (model) => decision("BUY", model);
     ai.during = async () => {
-      expect((await db.repo.setStatus(OWNER, "pause")).ok).toBe(true);
+      expect((await db.repo.setStatus(OWNER, expId, "pause")).ok).toBe(true);
     };
     const result = await runCycle(deps, "cron");
     if (result.outcome !== "finished") throw new Error(result.outcome);
@@ -315,7 +353,7 @@ describe("one cycle", () => {
 
     // While paused nothing is claimed; after resume the finished interval is not re-traded.
     expect((await runCycle(deps, "manual")).outcome).toBe("paused");
-    await db.repo.setStatus(OWNER, "resume");
+    await db.repo.setStatus(OWNER, expId, "resume");
     expect((await runCycle(deps, "manual")).outcome).toBe("already_done");
     expect(await count("fills")).toBe(0);
   });
@@ -331,8 +369,7 @@ describe("one cycle", () => {
     expect(await count("fills")).toBe(0);
 
     const dashboard = await db.repo.getDashboard(OWNER);
-    if (dashboard.experiment === null) throw new Error("no experiment");
-    expect(dashboard.eligibility).toMatchObject({ eligible: true, reason: "eligible" });
+    expect(dashboard.experiments[0]?.eligibility).toMatchObject({ eligible: true, reason: "eligible" });
 
     await advance(60);
     ai.next = (model) => decision("HOLD", model);
@@ -415,8 +452,7 @@ describe("freshness", () => {
     expect(await count("fills")).toBe(0);
 
     const dashboard = await db.repo.getDashboard(OWNER);
-    if (dashboard.experiment === null) throw new Error("no experiment");
-    expect(dashboard.eligibility).toMatchObject({ eligible: false, reason: "window_closed" });
+    expect(dashboard.experiments[0]?.eligibility).toMatchObject({ eligible: false, reason: "window_closed" });
   });
 });
 
@@ -424,7 +460,7 @@ describe("database guards", () => {
   async function claimWithDecision(action: "BUY" | "SELL") {
     await startExperiment();
     await setTime(RUN);
-    const claim = await db.repo.claimCycle(OWNER, "cron", LEASE_SECONDS, MAX_ATTEMPTS);
+    const claim = await db.repo.claimCycle(OWNER, expId, "cron", LEASE_SECONDS, MAX_ATTEMPTS);
     if (claim.outcome !== "claimed") throw new Error(claim.outcome);
     const input = { decision_time_utc: RUN } as never;
     await db.repo.recordAiResult(claim.cycle.id, claim.lease_token, PROMPT_VERSION, input, decision(action));
@@ -522,12 +558,13 @@ describe("unauthorized access at the database", () => {
   });
 
   it("another user id sees nothing and can change nothing", async () => {
-    expect((await db.repo.getDashboard(STRANGER)).experiment).toBeNull();
-    expect(await db.repo.setStatus(STRANGER, "pause")).toEqual({ ok: false, reason: "no_experiment" });
-    expect((await db.repo.claimCycle(STRANGER, "manual", LEASE_SECONDS, MAX_ATTEMPTS)).outcome).toBe("no_experiment");
+    expect((await db.repo.getDashboard(STRANGER)).experiments).toEqual([]);
+    expect(await db.repo.listRunning(STRANGER)).toEqual([]);
+    expect(await db.repo.setStatus(STRANGER, expId, "pause")).toEqual({ ok: false, reason: "no_experiment" });
+    expect((await db.repo.claimCycle(STRANGER, expId, "manual", LEASE_SECONDS, MAX_ATTEMPTS)).outcome).toBe("no_experiment");
     expect((await runCycle({ ...deps, ownerId: STRANGER }, "manual")).outcome).toBe("no_experiment");
 
-    const claim = await db.repo.claimCycle(OWNER, "cron", LEASE_SECONDS, MAX_ATTEMPTS);
+    const claim = await db.repo.claimCycle(OWNER, expId, "cron", LEASE_SECONDS, MAX_ATTEMPTS);
     if (claim.outcome !== "claimed") throw new Error(claim.outcome);
     expect(await db.repo.finalizeCycle(STRANGER, claim.cycle.id, claim.lease_token, { status: "completed", outcome_code: "HOLD" }))
       .toEqual({ ok: false, reason: "forbidden" });
@@ -549,7 +586,7 @@ describe("unauthorized access at the database", () => {
          from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public'`,
         [role],
       );
-      expect(functions.length).toBeGreaterThanOrEqual(10);
+      expect(functions.length).toBeGreaterThanOrEqual(12);
       expect(functions.filter((fn) => fn.allowed).map((fn) => fn.name)).toEqual([]);
     }
     const rls = await db.rows<{ relname: string; relrowsecurity: boolean }>(
@@ -557,5 +594,155 @@ describe("unauthorized access at the database", () => {
     );
     expect(rls).toHaveLength(tables.length);
     expect(rls.every((row) => row.relrowsecurity)).toBe(true);
+  });
+});
+
+describe("parallel experiments", () => {
+  it("runs several strategies side by side without sharing balances, cycles or prompts", async () => {
+    const trend = await startStrategy("trend-4h");
+    const dip = await startStrategy("dip-4h");
+    expect(dip.id).not.toBe(trend.id);
+    await setTime(RUN);
+
+    const prompts = new Map<string, string>();
+    ai.next = (model) => decision("BUY", model);
+    const results = await runAllCycles(deps, "cron");
+    expect(results.map((item) => item.strategyKey)).toEqual(["trend-4h", "dip-4h"]);
+    expect(results.every((item) => item.result.outcome === "finished")).toBe(true);
+    for (const row of await db.rows<{ strategy_key: string; prompt_version: string }>(
+      "select e.strategy_key, c.prompt_version from cycles c join experiments e on e.id = c.experiment_id",
+    )) prompts.set(row.strategy_key, row.prompt_version);
+    expect(prompts.get("trend-4h")).toBe(PROMPT_VERSION);
+    expect(prompts.get("dip-4h")).toBe("btc-4h-dip-v1");
+
+    // One cycle and one fill each; each portfolio spent its own 100 USDT.
+    expect(await count("cycles")).toBe(2);
+    expect(await count("fills")).toBe(2);
+    const cash = await db.rows<{ cash_usdt: string }>("select cash_usdt::text from experiments order by started_at");
+    expect(cash).toHaveLength(2);
+    for (const row of cash) expect(new D(row.cash_usdt).lt(901)).toBe(true);
+    await expectLedgerReconciles();
+
+    // A repeat of the scheduler changes nothing.
+    const again = await runAllCycles(deps, "cron");
+    expect(again.every((item) => item.result.outcome === "already_done")).toBe(true);
+    expect(await count("fills")).toBe(2);
+
+    const dashboard = await db.repo.getDashboard(OWNER);
+    expect(dashboard.experiments.map((view) => view.experiment.strategy_key)).toEqual(["trend-4h", "dip-4h"]);
+    expect(dashboard.experiments.every((view) => view.totals.trade_count === 1)).toBe(true);
+  });
+
+  it("refuses a second live experiment of the same strategy but allows another strategy", async () => {
+    await startStrategy("trend-4h");
+    expect(await startExperiment()).toEqual({ ok: false, reason: "already_active" });
+    await startStrategy("dip-4h");
+    expect(await count("experiments")).toBe(2);
+  });
+
+  it("one experiment failing does not stop the others", async () => {
+    const trend = await startStrategy("trend-4h");
+    await startStrategy("dip-4h");
+    await setTime(RUN);
+    await db.pg.exec(`update experiments set prompt_version = 'something-else' where id = '${trend.id}'`);
+
+    const results = await runAllCycles(deps, "cron");
+    const byKey = new Map(results.map((item) => [item.strategyKey, item.result]));
+    expect(byKey.get("trend-4h")).toMatchObject({ outcome: "finished", cycle: { status: "failed", outcome_code: "PROMPT_VERSION_MISMATCH" } });
+    expect(byKey.get("dip-4h")).toMatchObject({ outcome: "finished", cycle: { status: "completed", outcome_code: "HOLD" } });
+  });
+
+  it("the 1-hour strategy decides every hour on 1-hour candles; the 4-hour one waits for its own close", async () => {
+    const HOUR = 60 * 60 * 1000;
+    await startStrategy("trend-4h");
+    const hourly = await startStrategy("trend-1h");
+    expect(hourly.interval_seconds).toBe(3600);
+
+    // 09:02 UTC: a 1h candle closed at 09:00, but no 4h candle did.
+    await setTime("2026-01-10T09:02:00.000Z");
+    market.klines1h = makeKlines(Date.parse("2026-01-10T08:00:00.000Z"), 61, true, HOUR);
+    let results = await runAllCycles(deps, "cron");
+    let byKey = new Map(results.map((item) => [item.strategyKey, item.result]));
+    expect(byKey.get("trend-1h")).toMatchObject({ outcome: "finished", cycle: { status: "completed", outcome_code: "HOLD" } });
+    expect(byKey.get("trend-4h")).toMatchObject({ outcome: "window_closed" });
+    expect(market.requestedIntervals).toEqual(["1h"]);
+    expect(ai.lastInstructions).toBe(TREND_1H_PROMPT);
+    expect(ai.lastInput?.market.interval).toBe("1h");
+    expect(Object.keys(ai.lastInput?.market.change_pct ?? {})).toEqual(["1h", "6h", "24h"]);
+
+    // 12:02 UTC: both have a fresh close.
+    await setTime("2026-01-10T12:02:00.000Z");
+    market.klines1h = makeKlines(Date.parse("2026-01-10T11:00:00.000Z"), 61, true, HOUR);
+    market.klines = makeKlines(OPEN_MS + INTERVAL_MS, 61, true);
+    results = await runAllCycles(deps, "cron");
+    byKey = new Map(results.map((item) => [item.strategyKey, item.result]));
+    expect(byKey.get("trend-1h")).toMatchObject({ outcome: "finished", cycle: { status: "completed" } });
+    expect(byKey.get("trend-4h")).toMatchObject({ outcome: "finished", cycle: { status: "completed" } });
+
+    const intervals = await db.rows<{ strategy_key: string; seconds: number }>(
+      `select e.strategy_key, extract(epoch from (c.interval_close_at - c.interval_open_at))::int as seconds
+       from cycles c join experiments e on e.id = c.experiment_id order by c.claimed_at, e.strategy_key`,
+    );
+    expect(intervals).toEqual([
+      { strategy_key: "trend-1h", seconds: 3600 },
+      { strategy_key: "trend-1h", seconds: 3600 },
+      { strategy_key: "trend-4h", seconds: 14400 },
+    ]);
+  });
+
+  it("serving 4-hour candles to the 1-hour strategy is rejected, not traded on", async () => {
+    await startStrategy("trend-1h");
+    await setTime("2026-01-10T09:02:00.000Z");
+    const result = await runCycle(deps, "cron");
+    if (result.outcome !== "finished") throw new Error(result.outcome);
+    expect(result.cycle.status).toBe("failed");
+    expect(result.cycle.outcome_code).toBe("MARKET_INVALID_DATA");
+    expect(ai.calls).toBe(0);
+  });
+
+  it("ending an experiment is final, keeps its history and frees the strategy", async () => {
+    const first = await startStrategy("trend-4h");
+    await setTime(RUN);
+    ai.next = (model) => decision("BUY", model);
+    await runCycle(deps, "cron");
+
+    expect(await db.repo.setStatus(STRANGER, first.id, "end")).toEqual({ ok: false, reason: "no_experiment" });
+    expect(await db.repo.setStatus(OWNER, first.id, "end")).toMatchObject({ ok: true, experiment: { status: "ended" } });
+    expect(await db.repo.setStatus(OWNER, first.id, "resume")).toEqual({ ok: false, reason: "no_experiment" });
+    expect((await runCycle(deps, "manual")).outcome).toBe("no_experiment");
+    expect(await db.repo.listRunning(OWNER)).toEqual([]);
+
+    const dashboard = await db.repo.getDashboard(OWNER);
+    expect(dashboard.experiments).toEqual([]);
+    expect(dashboard.ended_count).toBe(1);
+    expect(await count("fills")).toBe(1);
+
+    const second = await startStrategy("trend-4h");
+    expect(second.id).not.toBe(first.id);
+    expect(second.cash_usdt).toBe("1000.00000000");
+  });
+
+  it("an experiment ended while the model was thinking makes no trade", async () => {
+    const exp = await startStrategy("trend-4h");
+    await setTime(RUN);
+    ai.next = (model) => decision("BUY", model);
+    ai.during = async () => {
+      await db.repo.setStatus(OWNER, exp.id, "end");
+    };
+    const result = await runCycle(deps, "cron");
+    if (result.outcome !== "finished") throw new Error(result.outcome);
+    expect(result.cycle.executed_action).toBe("NONE");
+    expect(result.cycle.status).toBe("skipped");
+    expect(await count("fills")).toBe(0);
+  });
+});
+
+describe("strategy prompts", () => {
+  it("each strategy sends its own prompt to the model", async () => {
+    await startStrategy("dip-4h");
+    await setTime(RUN);
+    await runCycle(deps, "cron");
+    expect(ai.lastInstructions).toBe(DIP_4H_PROMPT);
+    expect(ai.lastInstructions).not.toBe(SYSTEM_PROMPT);
   });
 });

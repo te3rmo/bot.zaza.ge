@@ -1,15 +1,16 @@
 import { verifyBearer } from "@/lib/auth/policy";
 import { getCronSecret, isScheduledRunAllowed } from "@/lib/config";
-import { runCycle } from "@/lib/cycle/run-cycle";
+import { runAllCycles } from "@/lib/cycle/run-cycle";
 import { buildCycleDeps } from "@/lib/server/container";
-import { cycleResultBody, errorResponse, json } from "@/lib/server/respond";
+import { allCyclesBody, errorResponse, json } from "@/lib/server/respond";
 
 // Bounded function duration; upstream timeouts (Binance 8 s, OpenAI 30 s) are shorter.
+// Experiments are processed in parallel, so the bound holds for any number of them.
 export const maxDuration = 60;
 
 /**
- * Scheduler entry point, called by Supabase Cron (pg_cron + pg_net) with a bearer
- * secret stored in Supabase Vault. Not reachable with a browser session.
+ * Scheduler entry point, called every hour by Supabase Cron (pg_cron + pg_net) with a
+ * bearer secret stored in Supabase Vault. Not reachable with a browser session.
  */
 export async function POST(request: Request) {
   try {
@@ -19,8 +20,11 @@ export async function POST(request: Request) {
     if (!isScheduledRunAllowed()) {
       return json({ ok: false, code: "NOT_PRODUCTION" }, 403);
     }
-    const result = await runCycle(buildCycleDeps(), "cron");
-    return json(cycleResultBody(result));
+    const results = await runAllCycles(buildCycleDeps(), "cron");
+    for (const item of results) {
+      if (item.result.outcome === "error") console.error(`[cron/cycle] ${item.strategyKey}: ${item.result.message}`);
+    }
+    return json(allCyclesBody(results));
   } catch (error) {
     return errorResponse("cron/cycle", error, { exposeConfig: false });
   }

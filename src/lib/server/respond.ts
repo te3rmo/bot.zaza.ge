@@ -1,7 +1,7 @@
 import "server-only";
 import { NextResponse } from "next/server";
 import { ConfigError } from "@/lib/config";
-import type { CycleRunResult } from "@/lib/cycle/run-cycle";
+import type { CycleRunResult, ExperimentRunResult } from "@/lib/cycle/run-cycle";
 import { DatabaseError } from "@/lib/db/rpc";
 import { sanitizeMessage } from "@/lib/sanitize";
 
@@ -33,10 +33,9 @@ export function errorResponse(scope: string, error: unknown, options: { exposeCo
   return json({ ok: false, code: "INTERNAL_ERROR", message: "მოულოდნელი შეცდომა." }, 500);
 }
 
-export function cycleResultBody(result: CycleRunResult) {
+function summarize(result: CycleRunResult) {
   const cycle = "cycle" in result ? result.cycle : null;
   return {
-    ok: true,
     outcome: result.outcome,
     cycle: cycle
       ? {
@@ -48,5 +47,22 @@ export function cycleResultBody(result: CycleRunResult) {
           outcome_code: cycle.outcome_code,
         }
       : null,
+  };
+}
+
+export function cycleResultBody(result: CycleRunResult) {
+  return { ok: true, ...summarize(result) };
+}
+
+export function allCyclesBody(results: ExperimentRunResult[]) {
+  return {
+    ok: true,
+    experiments: results.map((item) => ({
+      experiment_id: item.experimentId,
+      strategy: item.strategyKey,
+      ...(item.result.outcome === "error"
+        ? { outcome: "error" as const, cycle: null }
+        : summarize(item.result)),
+    })),
   };
 }

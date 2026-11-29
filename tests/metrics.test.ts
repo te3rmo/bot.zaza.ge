@@ -1,19 +1,19 @@
 import { describe, expect, it } from "vitest";
-import type { DashboardWithExperiment } from "@/lib/db/repo";
+import type { ExperimentView } from "@/lib/db/repo";
 import { describeCycle } from "@/lib/labels";
 import { computeMetrics, estimateAiCostUsd } from "@/lib/metrics";
 import { formatTbilisi, nextScheduledRun } from "@/lib/time";
 
 const pricing = { inputUsdPer1M: "2", cachedInputUsdPer1M: "0.5", outputUsdPer1M: "8", usdToUsdt: "1" };
 
-function dashboard(): DashboardWithExperiment {
+function dashboard(): ExperimentView {
   return {
-    now: "2026-01-11T08:03:00.000Z",
     experiment: {
       id: "33333333-3333-4333-8333-333333333333",
       owner_id: "11111111-1111-4111-8111-111111111111",
       symbol: "BTCUSDT",
       status: "running",
+      strategy_key: "trend-4h",
       started_at: "2026-01-10T07:00:00.000Z",
       paused_at: null,
       ended_at: null,
@@ -39,7 +39,7 @@ function dashboard(): DashboardWithExperiment {
       start_quote_at: "2026-01-10T07:00:00.000Z",
     },
     eligibility: { eligible: false, reason: "already_done", interval_open_at: "2026-01-11T04:00:00.000Z", interval_close_at: "2026-01-11T08:00:00.000Z", deadline_at: "2026-01-11T08:20:00.000Z" },
-    totals: { cycles: 6, ai_calls: 6, input_tokens: 9000, cached_input_tokens: 1000, output_tokens: 500, calls_without_usage: 0, trade_count: 2, fees_usdt: "0.19980000" },
+    totals: { cycles: 6, ai_calls: 6, input_tokens: 9000, cached_input_tokens: 1000, output_tokens: 500, calls_without_usage: 0, last_cycle_at: "2026-01-11T08:02:09.000Z", trade_count: 2, fees_usdt: "0.19980000" },
     cycles: [],
     snapshots: [
       { taken_at: "2026-01-10T07:00:00.000Z", bid: "100000.00000000", strategy_equity_usdt: "1000.00000000", benchmark_equity_usdt: "998.00000500" },
@@ -95,6 +95,10 @@ describe("schedule and time zone", () => {
     expect(nextScheduledRun(new Date("2026-01-10T08:01:59Z")).toISOString()).toBe("2026-01-10T08:02:00.000Z");
     expect(nextScheduledRun(new Date("2026-01-10T08:02:00Z")).toISOString()).toBe("2026-01-10T12:02:00.000Z");
     expect(nextScheduledRun(new Date("2026-01-10T23:30:00Z")).toISOString()).toBe("2026-01-11T00:02:00.000Z");
+    // 1-hour experiments run at minute 2 of every hour.
+    const hour = 60 * 60 * 1000;
+    expect(nextScheduledRun(new Date("2026-01-10T08:02:00Z"), hour).toISOString()).toBe("2026-01-10T09:02:00.000Z");
+    expect(nextScheduledRun(new Date("2026-01-10T08:01:00Z"), hour).toISOString()).toBe("2026-01-10T08:02:00.000Z");
   });
 
   it("renders stored UTC instants in Asia/Tbilisi (UTC+4)", () => {

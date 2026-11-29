@@ -12,6 +12,7 @@ export const experimentSchema = z.object({
   owner_id: z.string().uuid(),
   symbol: z.literal("BTCUSDT"),
   status: z.enum(["running", "paused", "ended"]),
+  strategy_key: z.string().min(1),
   started_at: timestamp,
   paused_at: timestamp.nullable(),
   ended_at: timestamp.nullable(),
@@ -129,41 +130,51 @@ const eligibilityReason = z.enum([
 ]);
 export type EligibilityReason = z.infer<typeof eligibilityReason>;
 
-export const dashboardSchema = z.union([
-  z.object({ now: timestamp, experiment: z.null() }),
-  z.object({
-    now: timestamp,
-    experiment: experimentSchema,
-    eligibility: z.object({
-      eligible: z.boolean(),
-      reason: eligibilityReason,
-      interval_open_at: timestamp,
-      interval_close_at: timestamp,
-      deadline_at: timestamp,
-    }),
-    totals: z.object({
-      cycles: z.number().int(),
-      ai_calls: z.number().int(),
-      input_tokens: z.number().int(),
-      cached_input_tokens: z.number().int(),
-      output_tokens: z.number().int(),
-      calls_without_usage: z.number().int(),
-      trade_count: z.number().int(),
-      fees_usdt: numeric,
-    }),
-    cycles: z.array(cycleSchema),
-    snapshots: z.array(
-      z.object({
-        taken_at: timestamp,
-        bid: numeric,
-        strategy_equity_usdt: numeric,
-        benchmark_equity_usdt: numeric,
-      }),
-    ),
+export const experimentViewSchema = z.object({
+  experiment: experimentSchema,
+  eligibility: z.object({
+    eligible: z.boolean(),
+    reason: eligibilityReason,
+    interval_open_at: timestamp,
+    interval_close_at: timestamp,
+    deadline_at: timestamp,
   }),
-]);
+  totals: z.object({
+    cycles: z.number().int(),
+    ai_calls: z.number().int(),
+    input_tokens: z.number().int(),
+    cached_input_tokens: z.number().int(),
+    output_tokens: z.number().int(),
+    calls_without_usage: z.number().int(),
+    last_cycle_at: timestamp.nullable(),
+    trade_count: z.number().int(),
+    fees_usdt: numeric,
+  }),
+  cycles: z.array(cycleSchema),
+  snapshots: z.array(
+    z.object({
+      taken_at: timestamp,
+      bid: numeric,
+      strategy_equity_usdt: numeric,
+      benchmark_equity_usdt: numeric,
+    }),
+  ),
+});
+/** One live experiment with everything the dashboard shows about it. */
+export type ExperimentView = z.infer<typeof experimentViewSchema>;
+
+export const dashboardSchema = z.object({
+  now: timestamp,
+  ended_count: z.number().int(),
+  /** Live (running or paused) experiments, oldest first. */
+  experiments: z.array(experimentViewSchema),
+});
 export type Dashboard = z.infer<typeof dashboardSchema>;
-export type DashboardWithExperiment = Extract<Dashboard, { experiment: Experiment }>;
+
+const runningListSchema = z.array(
+  z.object({ id: z.string().uuid(), strategy_key: z.string(), interval_seconds: z.number().int() }),
+);
+export type RunningExperiment = z.infer<typeof runningListSchema>[number];
 
 const mutationSchema = z.union([
   z.object({ ok: z.literal(true), experiment: experimentSchema }),
@@ -189,6 +200,8 @@ function parse<T>(schema: z.ZodType<T>, value: unknown, fn: string): T {
 }
 
 export interface ExperimentConfig {
+  strategy_key: string;
+  interval_seconds: number;
   initial_cash_usdt: string;
   trade_notional_usdt: string;
   min_trade_usdt: string;
@@ -214,7 +227,11 @@ export interface FinalizePayload {
 export function createRepo(rpc: Rpc) {
   return {
     async getDashboard(ownerId: string): Promise<Dashboard> {
-      return parse(dashboardSchema, await rpc.call("get_dashboard", { p_owner_id: ownerId, p_cycle_limit: 100 }), "get_dashboard");
+      return parse(dashboardSchema, await rpc.call("get_dashboard", { p_owner_id: ownerId, p_cycle_limit: 60 }), "get_dashboard");
+    },
+
+    async listRunning(ownerId: string): Promise<RunningExperiment[]> {
+      return parse(runningListSchema, await rpc.call("list_running_experiments", { p_owner_id: ownerId }), "list_running_experiments");
     },
 
     async startExperiment(
@@ -237,13 +254,25 @@ export function createRepo(rpc: Rpc) {
       return parse(mutationSchema, result, "start_experiment");
     },
 
-    async setStatus(ownerId: string, action: "pause" | "resume"): Promise<ExperimentMutation> {
-      return parse(mutationSchema, await rpc.call("set_experiment_status", { p_owner_id: ownerId, p_action: action }), "set_experiment_status");
+    async setStatus(ownerId: string, experimentId: string, action: "pause" | "resume" | "end"): Promise<ExperimentMutation> {
+      const result = await rpc.call("set_experiment_status", {
+        p_owner_id: ownerId,
+        p_experiment_id: experimentId,
+        p_action: action,
+      });
+      return parse(mutationSchema, result, "set_experiment_status");
     },
 
-    async claimCycle(ownerId: string, trigger: "cron" | "manual", leaseSeconds: number, maxAttempts: number): Promise<ClaimResult> {
+    async claimCycle(
+      ownerId: string,
+      experimentId: string,
+      trigger: "cron" | "manual",
+      leaseSeconds: number,
+      maxAttempts: number,
+    ): Promise<ClaimResult> {
       const result = await rpc.call("claim_cycle", {
         p_owner_id: ownerId,
+        p_experiment_id: experimentId,
         p_trigger: trigger,
         p_lease_seconds: leaseSeconds,
         p_max_attempts: maxAttempts,

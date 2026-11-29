@@ -32,14 +32,14 @@ function parsePrice(raw: unknown, label: string, index: number, allowZero = fals
   return value;
 }
 
-function parseCandle(row: unknown, index: number): Candle {
+function parseCandle(row: unknown, index: number, intervalMs: number): Candle {
   if (!Array.isArray(row) || row.length < 7) throw invalid(`Candle ${index}: unexpected row shape`);
   const [openTime, open, high, low, close, volume, closeTime] = row as unknown[];
   if (typeof openTime !== "number" || !Number.isSafeInteger(openTime) || openTime <= 0) {
     throw invalid(`Candle ${index}: open time is not an integer`);
   }
-  if (openTime % INTERVAL_MS !== 0) throw invalid(`Candle ${index}: open time is not on a 4h UTC boundary`);
-  if (closeTime !== openTime + INTERVAL_MS - 1) throw invalid(`Candle ${index}: close time does not match a 4h candle`);
+  if (openTime % intervalMs !== 0) throw invalid(`Candle ${index}: open time is not on a candle boundary`);
+  if (closeTime !== openTime + intervalMs - 1) throw invalid(`Candle ${index}: close time does not match the candle length`);
 
   const candle: Candle = {
     openTime,
@@ -58,18 +58,18 @@ function parseCandle(row: unknown, index: number): Candle {
 
 /**
  * Validates a raw Binance kline payload and returns exactly the latest 60 COMPLETED
- * four-hour candles. The still-open candle is dropped by comparing its close time
+ * candles of the given length (four hours by default). The still-open candle is dropped by comparing its close time
  * with `nowMs`. The newest completed candle must be the claimed interval, otherwise
  * the data is stale (or from the future) and the cycle must not trade on it.
  */
-export function selectClosedCandles(raw: unknown, nowMs: number, expectedOpenMs: number): Candle[] {
+export function selectClosedCandles(raw: unknown, nowMs: number, expectedOpenMs: number, intervalMs: number = INTERVAL_MS): Candle[] {
   if (!Array.isArray(raw) || raw.length === 0) throw invalid("Kline response is not a non-empty array");
 
-  const all = raw.map((row, index) => parseCandle(row, index));
+  const all = raw.map((row, index) => parseCandle(row, index, intervalMs));
   for (let i = 1; i < all.length; i += 1) {
     const previous = all[i - 1] as Candle;
     const current = all[i] as Candle;
-    if (current.openTime !== previous.openTime + INTERVAL_MS) {
+    if (current.openTime !== previous.openTime + intervalMs) {
       throw invalid(`Candle ${i}: gap or disorder in the candle sequence`);
     }
   }

@@ -5,6 +5,7 @@ import type { Action } from "@/lib/trading/math";
 export interface FakeAi extends DecisionClient {
   calls: number;
   lastInput: DecisionInput | null;
+  lastInstructions: string | null;
   next: (model: string) => AiResult;
   /** Runs while the "model is thinking" (after the request, before the result). */
   during: (() => Promise<void>) | null;
@@ -43,11 +44,13 @@ export function createFakeAi(action: Action = "HOLD"): FakeAi {
   const ai: FakeAi = {
     calls: 0,
     lastInput: null,
+    lastInstructions: null,
     next: (model) => decision(action, model),
     during: null,
-    async decide(model, input) {
+    async decide(model, instructions, input) {
       ai.calls += 1;
       ai.lastInput = input;
+      ai.lastInstructions = instructions;
       if (ai.during) await ai.during();
       return ai.next(model);
     },

@@ -5,15 +5,19 @@ import { getNewExperimentConfig } from "@/lib/config";
 import { MarketDataError } from "@/lib/market/errors";
 import { getMarket, getRepo } from "@/lib/server/container";
 import { errorResponse, json } from "@/lib/server/respond";
+import { getStrategy } from "@/lib/strategies";
 import { computeBenchmarkEntry } from "@/lib/trading/math";
 
 export const maxDuration = 30;
 
-const bodySchema = z.object({ action: z.enum(["start", "pause", "resume"]) });
+const bodySchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("start"), strategy: z.string().min(1).max(50) }),
+  z.object({ action: z.enum(["pause", "resume", "end"]), experiment_id: z.string().uuid() }),
+]);
 
 const REASONS: Record<string, string> = {
-  already_active: "აქტიური ექსპერიმენტი უკვე არსებობს.",
-  no_experiment: "აქტიური ექსპერიმენტი არ არსებობს.",
+  already_active: "ამ სტრატეგიის ექსპერიმენტი უკვე გაშვებულია.",
+  no_experiment: "ასეთი აქტიური ექსპერიმენტი არ არსებობს.",
   not_running: "ექსპერიმენტი ამჟამად არ მუშაობს.",
   not_paused: "ექსპერიმენტი შეჩერებული არ არის.",
   stale_quote: "ფასის მონაცემი მოძველდა. სცადე თავიდან.",
@@ -33,9 +37,11 @@ export async function POST(request: Request) {
     const repo = getRepo();
     let result;
     if (parsed.data.action === "start") {
+      const strategy = getStrategy(parsed.data.strategy);
+      if (!strategy) return jsonError(400, "UNKNOWN_STRATEGY", "ასეთი სტრატეგია არ არსებობს.");
       // The experiment starts at its first valid quote: the same quote funds the
       // strategy portfolio and buys the benchmark's BTC, with identical cost assumptions.
-      const config = getNewExperimentConfig();
+      const config = getNewExperimentConfig(strategy);
       const quote = await getMarket().fetchQuote();
       const benchmark = computeBenchmarkEntry(config.initial_cash_usdt, quote, {
         feeBps: config.fee_bps,
@@ -43,7 +49,7 @@ export async function POST(request: Request) {
       });
       result = await repo.startExperiment(session.ownerId, config, quote, benchmark);
     } else {
-      result = await repo.setStatus(session.ownerId, parsed.data.action);
+      result = await repo.setStatus(session.ownerId, parsed.data.experiment_id, parsed.data.action);
     }
 
     if (!result.ok) {

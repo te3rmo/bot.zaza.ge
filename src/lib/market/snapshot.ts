@@ -50,11 +50,12 @@ function pctChange(closes: readonly number[], candlesBack: number): number {
 
 export interface MarketSnapshot {
   symbol: "BTCUSDT";
-  interval: "4h";
+  interval: "4h" | "1h";
   candle_count: number;
   last_closed_candle_close_time_utc: string;
   last_close: number;
-  change_pct: { "4h": number; "24h": number; "7d": number };
+  /** Percentage change over three look-backs; the keys name the period (e.g. "4h", "24h", "7d"). */
+  change_pct: Record<string, number>;
   sma20: number;
   sma50: number;
   close_vs_sma20_pct: number;
@@ -66,8 +67,15 @@ export interface MarketSnapshot {
   recent_candles: Array<[string, number, number, number, number, number]>;
 }
 
+export interface SnapshotSpec {
+  interval: "4h" | "1h";
+  changes: ReadonlyArray<readonly [label: string, candlesBack: number]>;
+}
+
+const DEFAULT_SPEC: SnapshotSpec = { interval: "4h", changes: [["4h", 1], ["24h", 6], ["7d", 42]] };
+
 /** Compact description of the 60 completed candles sent to the model. */
-export function buildMarketSnapshot(candles: readonly Candle[]): MarketSnapshot {
+export function buildMarketSnapshot(candles: readonly Candle[], spec: SnapshotSpec = DEFAULT_SPEC): MarketSnapshot {
   if (candles.length < 51) throw new Error("At least 51 candles are required to build a snapshot");
   const closes = candles.map((candle) => candle.close);
   const last = candles[candles.length - 1] as Candle;
@@ -78,15 +86,11 @@ export function buildMarketSnapshot(candles: readonly Candle[]): MarketSnapshot 
 
   return {
     symbol: "BTCUSDT",
-    interval: "4h",
+    interval: spec.interval,
     candle_count: candles.length,
     last_closed_candle_close_time_utc: new Date(last.closeTime + 1).toISOString(),
     last_close: round(last.close, 2),
-    change_pct: {
-      "4h": round(pctChange(closes, 1), 2),
-      "24h": round(pctChange(closes, 6), 2),
-      "7d": round(pctChange(closes, 42), 2),
-    },
+    change_pct: Object.fromEntries(spec.changes.map(([label, back]) => [label, round(pctChange(closes, back), 2)])),
     sma20: round(sma20, 2),
     sma50: round(sma50, 2),
     close_vs_sma20_pct: round(((last.close - sma20) / sma20) * 100, 2),

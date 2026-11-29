@@ -5,13 +5,13 @@ import { INTERVAL_MS } from "@/lib/time";
  * Deterministic kline fixture in Binance's wire format. Prices follow a fixed
  * formula (no randomness), so every run sees identical data.
  */
-export function makeKlines(lastClosedOpenMs: number, closedCount = 61, includeOpenCandle = true): unknown[] {
+export function makeKlines(lastClosedOpenMs: number, closedCount = 61, includeOpenCandle = true, intervalMs: number = INTERVAL_MS): unknown[] {
   const rows: unknown[] = [];
   const total = closedCount + (includeOpenCandle ? 1 : 0);
-  const firstOpen = lastClosedOpenMs - (closedCount - 1) * INTERVAL_MS;
+  const firstOpen = lastClosedOpenMs - (closedCount - 1) * intervalMs;
   let previousClose = 100_000;
   for (let i = 0; i < total; i += 1) {
-    const openTime = firstOpen + i * INTERVAL_MS;
+    const openTime = firstOpen + i * intervalMs;
     const open = previousClose;
     const close = Math.round((100_000 + i * 35 + Math.sin(i / 3) * 400) * 100) / 100;
     const high = Math.max(open, close) + 120;
@@ -23,7 +23,7 @@ export function makeKlines(lastClosedOpenMs: number, closedCount = 61, includeOp
       low.toFixed(2),
       close.toFixed(2),
       (150 + (i % 7) * 11.5).toFixed(5),
-      openTime + INTERVAL_MS - 1,
+      openTime + intervalMs - 1,
       "0",
       1000 + i,
       "0",
@@ -40,6 +40,9 @@ export interface FakeMarket extends MarketClient {
   quoteCalls: number;
   quote: { bid: string; ask: string };
   klines: unknown;
+  /** Served for 1h requests when set; otherwise `klines` is served for every interval. */
+  klines1h: unknown;
+  requestedIntervals: string[];
   failQuote: Error | null;
   failKlines: Error | null;
 }
@@ -50,12 +53,15 @@ export function createFakeMarket(now: () => Date, klines: unknown, quote = { bid
     quoteCalls: 0,
     quote,
     klines,
+    klines1h: null,
+    requestedIntervals: [],
     failQuote: null,
     failKlines: null,
-    async fetchKlines() {
+    async fetchKlines(interval = "4h") {
       market.klineCalls += 1;
+      market.requestedIntervals.push(interval);
       if (market.failKlines) throw market.failKlines;
-      return market.klines;
+      return interval === "1h" && market.klines1h ? market.klines1h : market.klines;
     },
     async fetchQuote() {
       market.quoteCalls += 1;

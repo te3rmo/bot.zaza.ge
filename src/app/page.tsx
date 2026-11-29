@@ -1,37 +1,42 @@
+import Link from "next/link";
 import { redirect } from "next/navigation";
 import { ConnectivityCheck } from "@/components/ConnectivityCheck";
-import { Controls, LogoutButton } from "@/components/Controls";
+import { Controls, LogoutButton, StartButton } from "@/components/Controls";
 import { EquityChart } from "@/components/EquityChart";
 import { Journal } from "@/components/Journal";
 import { getOwnerSession } from "@/lib/auth/session";
-import { ConfigError, getAiPricing, getNewExperimentConfig, isAuthConfigured } from "@/lib/config";
-import type { Dashboard } from "@/lib/db/repo";
+import { ConfigError, getAiPricing, getNewExperimentConfig, isAuthConfigured, type AiPricing } from "@/lib/config";
+import type { Dashboard, ExperimentView } from "@/lib/db/repo";
 import { formatAmount, formatBtc, formatPercent, trend } from "@/lib/format";
 import { ELIGIBILITY_TEXT } from "@/lib/labels";
 import { MarketDataError } from "@/lib/market/errors";
-import { computeMetrics } from "@/lib/metrics";
+import { computeMetrics, type DashboardMetrics } from "@/lib/metrics";
 import { sanitizeMessage } from "@/lib/sanitize";
 import { getMarket, getRepo } from "@/lib/server/container";
+import { STRATEGIES, strategyLabel } from "@/lib/strategies";
 import { formatTbilisi, nextScheduledRun } from "@/lib/time";
-import type { Quote } from "@/lib/trading/math";
+import { D, type Quote } from "@/lib/trading/math";
 
 export const maxDuration = 30;
 // Private, per-request page: never prerender or cache it.
 export const dynamic = "force-dynamic";
 
-function Header({ status }: { status?: "running" | "paused" | "ended" }) {
+function Header() {
   return (
     <div className="topbar">
       <div className="title">
         <h1>BTCUSDT AI ბოტი</h1>
         <span className="paper-badge">Paper Trading</span>
-        {status === "running" ? <span className="status-badge status-running">მუშაობს</span> : null}
-        {status === "paused" ? <span className="status-badge status-paused">შეჩერებულია</span> : null}
-        {status === "ended" ? <span className="status-badge">დასრულებულია</span> : null}
       </div>
       <LogoutButton />
     </div>
   );
+}
+
+function StatusBadge({ status }: { status: "running" | "paused" | "ended" }) {
+  if (status === "running") return <span className="status-badge status-running">მუშაობს</span>;
+  if (status === "paused") return <span className="status-badge status-paused">შეჩერებულია</span>;
+  return <span className="status-badge">დასრულებულია</span>;
 }
 
 function Problem({ title, detail }: { title: string; detail: string }) {
@@ -51,78 +56,132 @@ function Problem({ title, detail }: { title: string; detail: string }) {
 
 function describeNewExperiment(): string {
   try {
-    const config = getNewExperimentConfig();
-    return `საკომისიო ${config.fee_bps} bps თითო მხარეს, slippage ${config.slippage_bps} bps, მოდელი ${config.model}.`;
+    const config = getNewExperimentConfig(STRATEGIES[0]!);
+    return `ახალი ექსპერიმენტის პირობები: საკომისიო ${config.fee_bps} bps თითო მხარეს, slippage ${config.slippage_bps} bps, მოდელი ${config.model}.`;
   } catch (error) {
     return error instanceof ConfigError ? `კონფიგურაცია არასრულია: ${error.message}` : "კონფიგურაცია ვერ წაიკითხა.";
   }
 }
 
-export default async function DashboardPage() {
-  if (!isAuthConfigured()) redirect("/login");
-  const session = await getOwnerSession();
-  if (!session) redirect("/login");
+/** Strategy return minus buy-and-hold return, as a fraction. */
+function edge(metrics: DashboardMetrics): string {
+  return new D(metrics.strategy.netReturn).minus(metrics.benchmark.netReturn).toFixed(6);
+}
 
-  let data: Dashboard;
-  try {
-    data = await getRepo().getDashboard(session.ownerId);
-  } catch (error) {
-    console.error(`[dashboard] ${error instanceof Error ? error.name : "Error"}: ${sanitizeMessage(error)}`);
-    return (
-      <Problem
-        title="მონაცემები ვერ ჩაიტვირთა"
-        detail={error instanceof ConfigError ? error.message : "მონაცემთა ბაზასთან კავშირი ვერ მოხერხდა. შეამოწმე მიგრაციები და SUPABASE_SECRET_KEY."}
-      />
-    );
-  }
+function Comparison({
+  rows,
+  selectedId,
+}: {
+  rows: Array<{ view: ExperimentView; metrics: DashboardMetrics }>;
+  selectedId: string | null;
+}) {
+  const live = new Set(rows.map((row) => row.view.experiment.strategy_key));
+  const available = STRATEGIES.filter((strategy) => !live.has(strategy.key));
 
-  const now = new Date(data.now);
-  const nextRun = nextScheduledRun(now);
+  return (
+    <div className="panel">
+      <h2>სტრატეგიების შედარება</h2>
+      {rows.length > 0 ? (
+        <div style={{ overflowX: "auto" }}>
+          <table>
+            <thead>
+              <tr>
+                <th>სტრატეგია</th>
+                <th className="right">კაპიტალი</th>
+                <th className="right">უკუგება</th>
+                <th className="right">ყიდვა და შენახვა</th>
+                <th className="right">სხვაობა</th>
+                <th className="right">გარიგებები</th>
+                <th className="right">AI ხარჯი (USD)</th>
+              </tr>
+            </thead>
+            <tbody className="num">
+              {rows.map(({ view, metrics }) => (
+                <tr key={view.experiment.id}>
+                  <td>
+                    <Link href={`/?e=${view.experiment.id}`} style={{ color: "inherit", fontWeight: view.experiment.id === selectedId ? 700 : 400 }}>
+                      {strategyLabel(view.experiment.strategy_key)}
+                    </Link>{" "}
+                    <StatusBadge status={view.experiment.status} />
+                  </td>
+                  <td className="right">{formatAmount(metrics.strategy.equityUsdt)}</td>
+                  <td className={`right ${trend(metrics.strategy.netReturn)}`}>{formatPercent(metrics.strategy.netReturn)}</td>
+                  <td className={`right ${trend(metrics.benchmark.netReturn)}`}>{formatPercent(metrics.benchmark.netReturn)}</td>
+                  <td className={`right ${trend(edge(metrics))}`}>{formatPercent(edge(metrics))}</td>
+                  <td className="right">{metrics.tradeCount}</td>
+                  <td className="right">{metrics.ai.costUsd === null ? "უცნობია" : formatAmount(metrics.ai.costUsd, 4)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <p>აქ ჯერ არც ერთი გაშვებული ექსპერიმენტი, გადაწყვეტილება ან გარიგება არ არსებობს.</p>
+      )}
+      <p className="muted small" style={{ marginTop: 10 }}>
+        თითო სტრატეგიას თავისი 1 000 ვირტუალური USDT და თავისი „ყიდვა და შენახვა“ პორტფელი აქვს, რომელიც მისი დაწყების მომენტის ფასით იყიდა BTC.
+        ამიტომ სტრატეგიები ერთმანეთს „სხვაობით“ შეადარე (სტრატეგიის უკუგებას გამოკლებული მისივე „ყიდვა და შენახვა“) და არა კაპიტალით:
+        სხვადასხვა დროს დაწყებულებს სხვადასხვა საწყისი ფასი აქვთ.
+      </p>
 
-  if (data.experiment === null) {
-    return (
-      <>
-        <Header />
-        <div className="panel">
-          <h2>ექსპერიმენტი ჯერ არ დაწყებულა</h2>
-          <p>აქ ჯერ არც ერთი გადაწყვეტილება, გარიგება ან შეფასება არ არსებობს.</p>
-          <p className="muted small">
-            „დაწყება“ შექმნის ექსპერიმენტს 1 000 ვირტუალური USDT-ით მხოლოდ BTCUSDT spot წყვილზე და იმავე ფასით
-            იყიდის შესადარებელ „ყიდვა და შენახვა“ პორტფელს. რეალური ფული, ბირჟის გასაღებები და რეალური ორდერები არ გამოიყენება.
+      {available.length > 0 ? (
+        <>
+          <h2 style={{ marginTop: 16 }}>გასაშვები სტრატეგიები</h2>
+          <table>
+            <tbody>
+              {available.map((strategy) => (
+                <tr key={strategy.key}>
+                  <td>
+                    <strong>{strategy.label}</strong>
+                    <div className="muted small">{strategy.description}</div>
+                  </td>
+                  <td className="right">
+                    <StartButton strategy={strategy.key} label={strategy.label} />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p className="muted small" style={{ marginTop: 10 }}>
+            „დაწყება“ ქმნის ექსპერიმენტს 1 000 ვირტუალური USDT-ით მხოლოდ BTCUSDT spot წყვილზე. რეალური ფული, ბირჟის გასაღებები და რეალური ორდერები არ გამოიყენება. {describeNewExperiment()}
           </p>
-          <p className="muted small">{describeNewExperiment()}</p>
-          <Controls status="none" runEligible={false} runHint="" />
-        </div>
-        <div className="panel">
-          <ConnectivityCheck />
-        </div>
-      </>
-    );
-  }
+        </>
+      ) : null}
+    </div>
+  );
+}
 
-  let liveQuote: Quote | null = null;
-  let liveError: string | null = null;
-  try {
-    liveQuote = await getMarket(4_000).fetchQuote();
-  } catch (error) {
-    liveError = error instanceof MarketDataError ? error.code : "MARKET_ERROR";
-  }
-
-  const { experiment, eligibility, cycles, snapshots } = data;
-  const pricing = getAiPricing();
-  const metrics = computeMetrics(data, liveQuote, pricing);
-  const lastCycle = cycles[0];
-  const active = experiment.status === "running" || experiment.status === "paused";
+function Detail({
+  view,
+  metrics,
+  pricing,
+  now,
+  nowIso,
+  liveError,
+}: {
+  view: ExperimentView;
+  metrics: DashboardMetrics;
+  pricing: AiPricing;
+  now: Date;
+  nowIso: string;
+  liveError: string | null;
+}) {
+  const { experiment, eligibility, cycles, snapshots, totals } = view;
+  const intervalMs = experiment.interval_seconds * 1000;
+  const candleLabel = experiment.interval_seconds === 3600 ? "1-საათიანი" : "4-საათიანი";
 
   return (
     <>
-      <Header status={experiment.status} />
-
       <div className="panel">
+        <div className="title" style={{ marginBottom: 12 }}>
+          <h2 style={{ margin: 0 }}>{strategyLabel(experiment.strategy_key)}</h2>
+          <StatusBadge status={experiment.status} />
+        </div>
         <Controls
+          experimentId={experiment.id}
           status={experiment.status}
           runEligible={eligibility.eligible}
-          runHint={`${ELIGIBILITY_TEXT[eligibility.reason]} ინტერვალი დაიხურა ${formatTbilisi(eligibility.interval_close_at, true)}-ზე, დამუშავება შესაძლებელია ${formatTbilisi(eligibility.deadline_at, true)}-მდე.`}
+          runHint={`${ELIGIBILITY_TEXT[eligibility.reason]} ბოლო ${candleLabel} სანთელი დაიხურა ${formatTbilisi(eligibility.interval_close_at, true)}-ზე, დამუშავება შესაძლებელია ${formatTbilisi(eligibility.deadline_at, true)}-მდე.`}
         />
       </div>
 
@@ -157,9 +216,9 @@ export default async function DashboardPage() {
         <div className="card">
           <div className="label">განრიგი</div>
           <div className="value" style={{ fontSize: 16 }}>
-            შემდეგი: {active && experiment.status === "running" ? formatTbilisi(nextRun, true) : "—"}
+            შემდეგი: {experiment.status === "running" ? formatTbilisi(nextScheduledRun(now, intervalMs), true) : "—"}
           </div>
-          <div className="sub">ბოლო გაშვება: {lastCycle ? formatTbilisi(lastCycle.finished_at ?? lastCycle.claimed_at, true) : "ჯერ არ ყოფილა"}</div>
+          <div className="sub">ბოლო გაშვება: {totals.last_cycle_at ? formatTbilisi(totals.last_cycle_at, true) : "ჯერ არ ყოფილა"}</div>
         </div>
       </div>
 
@@ -236,16 +295,66 @@ export default async function DashboardPage() {
           <li>ორივე პორტფელი ფასდება ერთსა და იმავე დროს, ერთი და იმავე bid ფასით. გასვლის (ლიკვიდაციის) ჰიპოთეტური ხარჯები კაპიტალში ჩათვლილი არ არის, არც ერთ პორტფელში.</li>
           <li>„ყიდვა და შენახვა“ დაწყებისას ერთხელ ყიდულობს BTC-ს {formatAmount(experiment.initial_cash_usdt)} USDT-ით იმავე ask + slippage + საკომისიო პირობებით (შესვლის ფასი {formatAmount(experiment.benchmark_entry_price)} USDT).</li>
           <li>ვარდნა ითვლება მხოლოდ შენახულ შეფასებებზე (დაწყება და ყოველი ციკლი), ამიტომ შუალედური რყევები მასში არ ჩანს.</li>
-          <li>ციკლი მუშავდება 4-საათიანი UTC სანთლის დახურვიდან {Math.round(experiment.grace_seconds / 60)} წუთის განმავლობაში. გამოტოვებული ციკლები უკანა თარიღით არ სრულდება.</li>
+          <li>ციკლი მუშავდება {candleLabel} UTC სანთლის დახურვიდან {Math.round(experiment.grace_seconds / 60)} წუთის განმავლობაში. გამოტოვებული ციკლები უკანა თარიღით არ სრულდება.</li>
           <li>დაწყება: {formatTbilisi(experiment.started_at)} · მოდელი: {experiment.model} · პრომპტი: {experiment.prompt_version} · დრო ყველგან თბილისისაა.</li>
         </ul>
       </div>
 
       <div className="panel">
         <h2>გადაწყვეტილებების ჟურნალი</h2>
-        <Journal cycles={cycles} nowIso={data.now} />
+        <Journal cycles={cycles} nowIso={nowIso} />
+        {totals.cycles > cycles.length ? (
+          <p className="muted small" style={{ marginTop: 10 }}>ნაჩვენებია ბოლო {cycles.length} ჩანაწერი {totals.cycles}-დან.</p>
+        ) : null}
       </div>
+    </>
+  );
+}
 
+export default async function DashboardPage({ searchParams }: { searchParams: Promise<{ e?: string | string[] }> }) {
+  if (!isAuthConfigured()) redirect("/login");
+  const session = await getOwnerSession();
+  if (!session) redirect("/login");
+
+  let data: Dashboard;
+  try {
+    data = await getRepo().getDashboard(session.ownerId);
+  } catch (error) {
+    console.error(`[dashboard] ${error instanceof Error ? error.name : "Error"}: ${sanitizeMessage(error)}`);
+    return (
+      <Problem
+        title="მონაცემები ვერ ჩაიტვირთა"
+        detail={error instanceof ConfigError ? error.message : "მონაცემთა ბაზასთან კავშირი ვერ მოხერხდა. შეამოწმე მიგრაციები და SUPABASE_SECRET_KEY."}
+      />
+    );
+  }
+
+  let liveQuote: Quote | null = null;
+  let liveError: string | null = null;
+  if (data.experiments.length > 0) {
+    try {
+      liveQuote = await getMarket(4_000).fetchQuote();
+    } catch (error) {
+      liveError = error instanceof MarketDataError ? error.code : "MARKET_ERROR";
+    }
+  }
+
+  const pricing = getAiPricing();
+  const rows = data.experiments.map((view) => ({ view, metrics: computeMetrics(view, liveQuote, pricing) }));
+  const requested = (await searchParams).e;
+  const requestedId = Array.isArray(requested) ? requested[0] : requested;
+  const selected = rows.find((row) => row.view.experiment.id === requestedId) ?? rows[0] ?? null;
+
+  return (
+    <>
+      <Header />
+      <Comparison rows={rows} selectedId={selected?.view.experiment.id ?? null} />
+      {data.ended_count > 0 ? (
+        <p className="muted small" style={{ margin: "-8px 0 16px" }}>დასრულებული ექსპერიმენტები: {data.ended_count} (ინახება ბაზაში, აქ არ ჩანს).</p>
+      ) : null}
+      {selected ? (
+        <Detail view={selected.view} metrics={selected.metrics} pricing={pricing} now={new Date(data.now)} nowIso={data.now} liveError={liveError} />
+      ) : null}
       <div className="panel">
         <ConnectivityCheck />
       </div>

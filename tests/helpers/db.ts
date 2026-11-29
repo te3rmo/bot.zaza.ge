@@ -4,7 +4,9 @@ import { PGlite } from "@electric-sql/pglite";
 import { createRepo, type Repo } from "@/lib/db/repo";
 import type { Rpc } from "@/lib/db/rpc";
 
-const MIGRATION = fileURLToPath(new URL("../../supabase/migrations/20261128000001_core.sql", import.meta.url));
+const MIGRATIONS = ["20261128000001_core.sql", "20261129000001_parallel_experiments.sql"].map((name) =>
+  fileURLToPath(new URL(`../../supabase/migrations/${name}`, import.meta.url)),
+);
 
 export interface TestDb {
   pg: PGlite;
@@ -17,14 +19,14 @@ export interface TestDb {
 }
 
 /**
- * A real Postgres (PGlite, in-process WASM) with the production core migration
- * applied unchanged. Only the Supabase roles are created up front, because the
+ * A real Postgres (PGlite, in-process WASM) with the production migrations applied
+ * unchanged, in order (the scheduler migration is skipped: it needs pg_cron/pg_net). Only the Supabase roles are created up front, because the
  * migration grants/revokes on them.
  */
 export async function createTestDb(): Promise<TestDb> {
   const pg = new PGlite();
   await pg.exec("create role anon nologin; create role authenticated nologin; create role service_role nologin;");
-  await pg.exec(readFileSync(MIGRATION, "utf8"));
+  for (const migration of MIGRATIONS) await pg.exec(readFileSync(migration, "utf8"));
 
   const rpc: Rpc = {
     async call(fn, args) {

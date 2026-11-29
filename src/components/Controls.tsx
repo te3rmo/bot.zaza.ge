@@ -15,16 +15,12 @@ const RUN_OUTCOME: Record<string, string> = {
   lease_lost: "ციკლი სხვა გაშვებამ გადაიბარა. ეს გაშვება არაფერს წერს.",
 };
 
-interface Props {
-  status: "none" | "running" | "paused" | "ended";
-  runEligible: boolean;
-  runHint: string;
-}
+type Message = { kind: "ok" | "error"; text: string } | null;
 
-export function Controls({ status, runEligible, runHint }: Props) {
+function useAction() {
   const router = useRouter();
   const [busy, setBusy] = useState<string | null>(null);
-  const [message, setMessage] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+  const [message, setMessage] = useState<Message>(null);
 
   async function act(name: string, path: string, body: unknown, success: (data: Record<string, unknown>) => string) {
     setBusy(name);
@@ -43,39 +39,74 @@ export function Controls({ status, runEligible, runHint }: Props) {
     router.refresh();
   }
 
-  const experiment = (action: "start" | "pause" | "resume", text: string) =>
-    act(action, "/api/experiment", { action }, () => text);
+  return { busy, message, act };
+}
+
+/** Starts a new experiment for one strategy preset. */
+export function StartButton({ strategy, label }: { strategy: string; label: string }) {
+  const { busy, message, act } = useAction();
+  return (
+    <span>
+      <button
+        className="primary"
+        disabled={busy !== null}
+        onClick={() => act("start", "/api/experiment", { action: "start", strategy }, () => `„${label}“ დაიწყო 1 000 ვირტუალური USDT-ით.`)}
+      >
+        {busy ? "იწყება…" : "დაწყება"}
+      </button>
+      {message ? <span className={`notice ${message.kind}`} role="status" style={{ display: "inline-block", marginLeft: 8 }}>{message.text}</span> : null}
+    </span>
+  );
+}
+
+interface Props {
+  experimentId: string;
+  status: "running" | "paused" | "ended";
+  runEligible: boolean;
+  runHint: string;
+}
+
+/** Pause, resume, run now and end for one experiment. */
+export function Controls({ experimentId, status, runEligible, runHint }: Props) {
+  const { busy, message, act } = useAction();
+  const mutate = (action: "pause" | "resume" | "end", text: string) =>
+    act(action, "/api/experiment", { action, experiment_id: experimentId }, () => text);
+
+  if (status === "ended") return null;
 
   return (
     <div>
       <div className="controls">
-        {status === "none" || status === "ended" ? (
-          <button className="primary" disabled={busy !== null} onClick={() => experiment("start", "ექსპერიმენტი დაიწყო 1 000 ვირტუალური USDT-ით.")}>
-            {busy === "start" ? "იწყება…" : "დაწყება"}
-          </button>
-        ) : null}
         {status === "running" ? (
-          <button disabled={busy !== null} onClick={() => experiment("pause", "ექსპერიმენტი შეჩერდა. ახალი გარიგებები არ შესრულდება.")}>
+          <button disabled={busy !== null} onClick={() => mutate("pause", "ექსპერიმენტი შეჩერდა. ახალი გარიგებები არ შესრულდება.")}>
             {busy === "pause" ? "ჩერდება…" : "შეჩერება"}
           </button>
-        ) : null}
-        {status === "paused" ? (
-          <button className="primary" disabled={busy !== null} onClick={() => experiment("resume", "ექსპერიმენტი გაგრძელდა.")}>
+        ) : (
+          <button className="primary" disabled={busy !== null} onClick={() => mutate("resume", "ექსპერიმენტი გაგრძელდა.")}>
             {busy === "resume" ? "გრძელდება…" : "გაგრძელება"}
           </button>
-        ) : null}
-        {status === "running" || status === "paused" ? (
-          <button
-            disabled={busy !== null || !runEligible}
-            onClick={() =>
-              act("run", "/api/cycle/run", {}, (data) => RUN_OUTCOME[String(data.outcome)] ?? "მოთხოვნა დამუშავდა.")
+        )}
+        <button
+          disabled={busy !== null || !runEligible}
+          onClick={() =>
+            act("run", "/api/cycle/run", { experiment_id: experimentId }, (data) => RUN_OUTCOME[String(data.outcome)] ?? "მოთხოვნა დამუშავდა.")
+          }
+        >
+          {busy === "run" ? "მუშავდება… (1 წუთამდე)" : "ახლავე გაშვება"}
+        </button>
+        <button
+          className="link"
+          disabled={busy !== null}
+          onClick={() => {
+            if (window.confirm("ექსპერიმენტი სამუდამოდ დასრულდება და ვაჭრობას აღარ გააგრძელებს. ისტორია ბაზაში დარჩება. გავაგრძელო?")) {
+              void mutate("end", "ექსპერიმენტი დასრულდა.");
             }
-          >
-            {busy === "run" ? "მუშავდება… (1 წუთამდე)" : "ახლავე გაშვება"}
-          </button>
-        ) : null}
+          }}
+        >
+          დასრულება
+        </button>
       </div>
-      {status === "running" || status === "paused" ? <p className="muted small" style={{ marginTop: 8 }}>{runHint}</p> : null}
+      <p className="muted small" style={{ marginTop: 8 }}>{runHint}</p>
       {message ? <div className={`notice ${message.kind}`} role="status">{message.text}</div> : null}
     </div>
   );

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { Action } from "@/lib/trading/math";
-import { DECISION_JSON_SCHEMA, SYSTEM_PROMPT, type DecisionInput } from "./prompt";
+import { DECISION_JSON_SCHEMA, type DecisionInput } from "./prompt";
 
 export type AiErrorCode =
   | "AI_TIMEOUT"
@@ -35,7 +35,8 @@ export type AiResult =
   | (AiBase & { ok: false; code: AiErrorCode; retryable: boolean; message: string });
 
 export interface DecisionClient {
-  decide(model: string, input: DecisionInput): Promise<AiResult>;
+  /** `instructions` is the strategy's system prompt. */
+  decide(model: string, instructions: string, input: DecisionInput): Promise<AiResult>;
 }
 
 export interface OpenAiClientOptions {
@@ -154,7 +155,7 @@ export function createOpenAiClient(options: OpenAiClientOptions): DecisionClient
   const url = `${(options.baseUrl ?? "https://api.openai.com/v1").replace(/\/+$/, "")}/responses`;
 
   return {
-    async decide(model, input) {
+    async decide(model, instructions, input) {
       const startedAt = now().toISOString();
       const fail = (
         code: AiErrorCode,
@@ -175,7 +176,7 @@ export function createOpenAiClient(options: OpenAiClientOptions): DecisionClient
 
       const requestBody: Record<string, unknown> = {
         model,
-        instructions: SYSTEM_PROMPT,
+        instructions,
         input: JSON.stringify(input),
         text: {
           format: { type: "json_schema", name: "trading_decision", strict: true, schema: DECISION_JSON_SCHEMA },

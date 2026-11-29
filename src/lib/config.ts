@@ -1,6 +1,6 @@
 import "server-only";
-import { PROMPT_VERSION } from "@/lib/ai/prompt";
 import type { ExperimentConfig } from "@/lib/db/repo";
+import type { StrategyPreset } from "@/lib/strategies";
 
 /**
  * Server-only configuration. Values are read lazily (never at import time) so that
@@ -117,18 +117,19 @@ export function getBinanceBaseUrl(): string {
 }
 
 /** Configuration frozen into an experiment when it is started. */
-export function getNewExperimentConfig(): ExperimentConfig {
+export function getNewExperimentConfig(strategy: StrategyPreset): ExperimentConfig {
   return {
+    strategy_key: strategy.key,
+    interval_seconds: strategy.intervalSeconds,
     initial_cash_usdt: "1000",
     trade_notional_usdt: "100",
     min_trade_usdt: "5",
     fee_bps: decimal("SIM_FEE_BPS", "10") as string,
     slippage_bps: decimal("SIM_SLIPPAGE_BPS", "5") as string,
-    // Grace period after a 4h close during which the interval may still be processed.
-    grace_seconds: 20 * 60,
+    grace_seconds: strategy.graceSeconds,
     max_quote_age_seconds: 15,
     model: getOpenAiConfig().model,
-    prompt_version: PROMPT_VERSION,
+    prompt_version: strategy.promptVersion,
   };
 }
 
